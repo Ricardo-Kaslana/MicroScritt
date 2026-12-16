@@ -1,11 +1,11 @@
 /// 斜杠命令与输入栏按钮共用的元数据,以及斜杠文本解析。
 ///
-/// 当前五个命令:/test /continue /clear /compact /rerun。命令名大小写不敏感,
-/// 参数只做首尾 trim;`/xx` 前缀补全在输入空格后停止。
+/// 当前六个命令:/test /continue /clear /compact /rerun /btw。命令名大小写
+/// 不敏感,参数只做首尾 trim;`/xx` 前缀补全在输入空格后停止。
 library;
 
 /// 命令枚举,便于在 UI 与 controller 间传递。
-enum SlashCommand { test, continueStory, clearHistory, compact, rerun }
+enum SlashCommand { test, continueStory, clearHistory, compact, rerun, btw }
 
 /// 命令在输入框里对应的斜杠文本(不含斜杠)。
 const Map<SlashCommand, String> slashCommandText = {
@@ -14,6 +14,7 @@ const Map<SlashCommand, String> slashCommandText = {
   SlashCommand.clearHistory: 'clear',
   SlashCommand.compact: 'compact',
   SlashCommand.rerun: 'rerun',
+  SlashCommand.btw: 'btw',
 };
 
 /// 命令显示用的斜杠字符串(含斜杠,如 "/test")。
@@ -26,6 +27,7 @@ const Map<SlashCommand, String> slashCommandLabel = {
   SlashCommand.clearHistory: '清空历史',
   SlashCommand.compact: '主动压缩',
   SlashCommand.rerun: '重跑后台',
+  SlashCommand.btw: '临时对话',
 };
 
 /// 命令的短描述(按钮副标题/菜单项提示)。
@@ -35,6 +37,7 @@ const Map<SlashCommand, String> slashCommandDescription = {
   SlashCommand.clearHistory: '/clear 清空历史',
   SlashCommand.compact: '/compact 主动压缩',
   SlashCommand.rerun: '/rerun [修改方向] 重跑上次后台维护',
+  SlashCommand.btw: '/btw [内容] 不落库的临时对话(可与生成/维护并行)',
 };
 
 /// 所有命令(保持稳定顺序,用于按钮行与斜杠建议)。
@@ -44,6 +47,7 @@ const List<SlashCommand> allSlashCommands = [
   SlashCommand.clearHistory,
   SlashCommand.compact,
   SlashCommand.rerun,
+  SlashCommand.btw,
 ];
 
 /// 一次斜杠命令匹配:[command] 是识别出的命令,[args] 是命令名之后的原始

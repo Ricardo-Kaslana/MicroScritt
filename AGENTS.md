@@ -26,6 +26,7 @@ Data(sqflite) → Backend(LLM 抽象 + 生图抽象) → Context(组装管线)
 - 每条消息独立一行追加(`messages` 表),不做全文件重写。
 - **剪尾必须恢复摘要覆盖的原文**:`deleteFrom` 收集被删的 `system` 摘要并把存活且指向它们的折叠行恢复为未折叠;否则摘要消失后,`is_compacted=1` 的历史既不再进上下文也无法被重新摘要。
 - **主写会话归属**:`load` 取消主写令牌并递增 `_sessionEpoch`;发送/生成/压缩/上下文重算在每个 await 后校验 `(sessionId, epoch, token)`,数据库写始终用捕获的 sessionId。切会话后旧流的迟到结果绝不写新会话状态/记忆/后台槽。
+- **`/btw` 临时对话是内存态支线**:只读组装主写当前完整上下文 + 内存转录发请求,转录**绝不落 `messages` 表**、不进主写组装、不跑 hook/压缩/**不触发后台维护**;独立中断令牌(第三槽位)与主写、后台并行,全局 `interrupt()` 不动它;切会话(`load`)/`closeBtw` 即整体失效。用量只进 `usage_records`(`kind=btw`),不写会话级 token 桶。
 
 ### 数据库与 schema
 

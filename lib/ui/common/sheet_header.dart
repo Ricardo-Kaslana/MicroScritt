@@ -15,11 +15,16 @@ class SheetHeader extends StatelessWidget {
   final List<Widget> actions;
   final String closeLabel;
 
+  /// 关闭按钮的回调;默认 `Navigator.pop(context)`(无返回值)。
+  /// 需要把「显式关闭」与「下滑/点遮罩的隐式关闭」区分开的底单自己传。
+  final VoidCallback? onClose;
+
   const SheetHeader({
     super.key,
     required this.title,
     this.actions = const [],
     this.closeLabel = '关闭',
+    this.onClose,
   });
 
   @override
@@ -45,7 +50,7 @@ class SheetHeader extends StatelessWidget {
         ),
         ...actions,
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: onClose ?? () => Navigator.pop(context),
           child: Text(closeLabel),
         ),
       ],

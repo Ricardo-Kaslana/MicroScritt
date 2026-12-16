@@ -972,6 +972,87 @@ void main() {
     },
   );
 
+  testWidgets('image message full menu shows the stored prompt read-only', (
+    tester,
+  ) async {
+    late final AppDatabase db;
+    late final int charId;
+    late final int sid;
+    late final String png;
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      png = await _pngBase64(20, 20);
+      charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sid = await SessionRepository(db).create(charId, 's');
+      await MessageRepository(db).append(
+        sessionId: sid,
+        role: 'assistant',
+        content: '',
+        imageHash: await _assetHash(db, png, preview: true),
+        imagePrompt: 'a cave, cold side light',
+      );
+    });
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          backendConfigProvider.overrideWith(
+            (ref) => const BackendConfig(
+              provider: BackendProvider.openai,
+              baseUrl: 'https://api.openai.com/v1',
+              apiKey: 'sk-test',
+              model: 'gpt-4o',
+            ),
+          ),
+          backendProvider.overrideWith((ref) => _QueuedWidgetBackend()),
+          imageBackendProvider.overrideWithValue(_WidgetRegenImageBackend(png)),
+          hookRuntimeProvider.overrideWith((ref) => _NoopHookRuntime()),
+        ],
+        child: MaterialApp(
+          home: ChatScreen(
+            sessionId: sid,
+            characterId: charId,
+            character: const CharacterCard(name: 'Alice'),
+          ),
+        ),
+      ),
+    );
+    await _settleChat(tester);
+    await _pumpUntil(tester, () => find.byType(RawImage).evaluate().isNotEmpty);
+
+    // 选中图片气泡 → 完整菜单 → 查看图片提示词:只读底单,不改库不重绘。
+    final rect = tester.getRect(find.byType(RawImage).first);
+    await tester.runAsync(() async {
+      await tester.tapAt(Offset(rect.left - 6, rect.center.dy));
+    });
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('查看图片提示词'), findsOneWidget);
+    await tester.tap(find.text('查看图片提示词'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('图片提示词'), findsOneWidget);
+    final promptText = tester.widget<SelectableText>(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.byType(SelectableText),
+      ),
+    );
+    expect(promptText.data, 'a cave, cold side light');
+
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(find.text('图片提示词'), findsNothing);
+    final rows = await tester.runAsync(
+      () => MessageRepository(db).bySession(sid),
+    );
+    expect(rows!.single.imagePrompt, 'a cave, cold side light');
+    await tester.runAsync(() => db.db.close());
+  });
+
   testWidgets('输入框底部行:宽视口 chip 自适应右靠 + 输入区封顶居中,窄视口吃满剩余宽', (tester) async {
     late final AppDatabase db;
     await tester.runAsync(() async {

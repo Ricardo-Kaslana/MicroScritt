@@ -997,13 +997,26 @@ class StatusSecondaryAction extends StatelessWidget {
   }
 }
 
-/// 工作区头部的危险操作入口:统一把「清空」收进三点菜单。
-class StatusClearMenuButton extends StatelessWidget {
+/// 工作区头部的溢出菜单:把低频与危险动作统一收进三点菜单 —— AI 主动轮
+/// (重新生成/AI 整理变量,运行中置灰)排在前面,「清空」恒在末尾。
+class StatusMoreMenuButton extends StatelessWidget {
+  /// 清空动作的固定 value(调用方无需自备,菜单恒带这一项)。
+  static const String clearValue = 'clear';
+
   final VoidCallback onClear;
 
-  const StatusClearMenuButton({super.key, required this.onClear});
+  /// 排在「清空」之前的额外动作(AI 主动轮等);空则菜单只有清空。
+  final List<MenuAction<String>> actions;
 
-  static const _clear = 'clear';
+  /// [actions] 中某项被选中时的回调;[clearValue] 由 [onClear] 处理。
+  final ValueChanged<String>? onSelected;
+
+  const StatusMoreMenuButton({
+    super.key,
+    required this.onClear,
+    this.actions = const [],
+    this.onSelected,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -1012,16 +1025,21 @@ class StatusClearMenuButton extends StatelessWidget {
       tooltip: '更多操作',
       iconSize: 20,
       iconColor: scheme.outline,
-      actions: const [
-        MenuAction(
-          value: _clear,
+      actions: [
+        ...actions,
+        const MenuAction(
+          value: clearValue,
           label: '清空',
           icon: Icons.delete_sweep_outlined,
           destructive: true,
         ),
       ],
       onSelected: (action) {
-        if (action == _clear) onClear();
+        if (action == clearValue) {
+          onClear();
+        } else {
+          onSelected?.call(action);
+        }
       },
     );
   }

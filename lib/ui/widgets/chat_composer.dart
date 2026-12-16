@@ -51,8 +51,9 @@ import '../theme/app_theme.dart';
 import 'reasoning_slider.dart';
 
 /// 输入卡两侧留白:与消息气泡外框的 12px 边距同宽 —— 宽窗下输入卡左右缘
-/// 与助手气泡左缘 / 用户气泡右缘严格对齐。
-const double _kComposerEdgeInset = 12;
+/// 与助手气泡左缘 / 用户气泡右缘严格对齐。公开给宿主:浮在气泡上的附加内容
+/// 按同一边距对齐,才不会超出输入卡边缘。
+const double kComposerEdgeInset = 12;
 
 /// 输入卡圆角(输入 12 < 按钮 14 < 卡片 16 < 底单 20 之外的「输入胶囊」档)。
 const double _kCardRadius = 24;
@@ -146,6 +147,17 @@ class ChatComposer extends ConsumerStatefulWidget {
   /// 这里只在桌面键盘上拦截 Enter,移动端仍保持换行。
   final bool submitOnEnter;
 
+  /// 忙碌期([interruptible] 为真)仍允许提交的命令判定(宿主持有命令解析):
+  /// 返回 true 时发送键与 Enter 走发送动作而不是中断 —— `/btw` 临时对话
+  /// 必须能在主写流式/压缩期间发起。null = 忙碌期一律只能中断。
+  final bool Function(String text)? busySafeCommand;
+
+  /// 宿主注入的底栏入口,只在桌面端渲染(移动端忽略,保持原排版)。
+  ///
+  /// 位置在命令/技能入口右侧、模型胶囊左侧,高度按底栏 32 档对齐 ——
+  /// 如最小化后的下一步建议入口。宿主自己负责显隐。
+  final Widget? desktopFooterAction;
+
   const ChatComposer({
     super.key,
     required this.interruptible,
@@ -164,6 +176,8 @@ class ChatComposer extends ConsumerStatefulWidget {
     this.enabled = true,
     this.onSubmitted,
     this.submitOnEnter = false,
+    this.busySafeCommand,
+    this.desktopFooterAction,
   });
 
   @override
@@ -248,7 +262,7 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
     // 助手气泡左缘 / 用户气泡右缘对齐。
     final maxWidth =
         chatColumnMaxWidth(MediaQuery.sizeOf(context).width) -
-        _kComposerEdgeInset * 2;
+        kComposerEdgeInset * 2;
     // 聊天页 Scaffold 没有 appBar(AppBar 手工排在正文列里),body 的
     // MediaQuery 仍带状态栏顶部留白;composer 贴在屏幕底部,只需左右/底部
     // 安全区 —— top: true 会在输入卡上方垫出一条状态栏高的空白带,移动端
@@ -257,9 +271,9 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
       top: false,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(
-          _kComposerEdgeInset,
+          kComposerEdgeInset,
           4,
-          _kComposerEdgeInset,
+          kComposerEdgeInset,
           8,
         ),
         // 先经 Align 松开紧约束再封顶 —— 紧约束下 ConstrainedBox 的上限会被
@@ -439,8 +453,10 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
         if (widget.inputController.value.composing.isValid) {
           return KeyEventResult.ignored;
         }
-        // 忙碌期发送键已换成中断键,Enter 不再触发发送。
-        if (!widget.enabled || widget.interruptible) {
+        // 忙碌期发送键已换成中断键,Enter 不再触发发送;宿主声明的忙碌安全
+        // 命令(如 /btw)除外。
+        if (!widget.enabled) return KeyEventResult.ignored;
+        if (widget.interruptible && !_busySafe) {
           return KeyEventResult.ignored;
         }
         widget.onSend();
@@ -544,6 +560,12 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
                   onPressed: _pickSkillSheet,
                   size: 30,
                 ),
+          ],
+          // 宿主注入的入口(桌面端):与命令/技能入口同处底栏左半,间距沿用
+          // 桌面工具按钮之间的 4。移动端一律不渲染,底栏排版保持原样。
+          if (desktop && widget.desktopFooterAction != null) ...[
+            const SizedBox(width: 4),
+            widget.desktopFooterAction!,
           ],
           // 中段让给「模型 | 推理」合并胶囊:Align 松开紧约束后按内容
           // 自适应收窄,长模型名省略;聊天页继续贴右键组,精简模式(无
@@ -657,6 +679,10 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
 
   /// 发送/中断主按钮。
   ///
+  /// 当前输入是否属于"忙碌期仍可提交"的命令(宿主判定)。
+  bool get _busySafe =>
+      widget.busySafeCommand?.call(widget.inputController.text) ?? false;
+
   /// 同一颗按钮承担两种动作:流式或耗时命令期间是红色中断键,否则是主色
   /// 发送键(空白输入禁用)。动作与 tooltip 随状态**即时**切换,只有图标
   /// 在按钮内部淡入缩放 —— 若整颗按钮做外观切换,过渡期会同时存在两颗
@@ -667,25 +693,25 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
       valueListenable: widget.inputController,
       builder: (context, value, _) {
         final canSend = widget.enabled && value.text.trim().isNotEmpty;
+        // 忙碌安全命令(/btw)优先走发送:否则主写流式期间根本没法发起
+        // 临时对话(发送键被中断键顶掉)。
+        final interrupt = widget.interruptible &&
+            !(widget.busySafeCommand?.call(value.text) ?? false);
         return IconButton.filled(
-          tooltip: widget.interruptible ? '中断生成' : '发送',
+          tooltip: interrupt ? '中断生成' : '发送',
           constraints: const BoxConstraints.tightFor(width: 38, height: 38),
           padding: EdgeInsets.zero,
           iconSize: 20,
           style: IconButton.styleFrom(
-            backgroundColor: widget.interruptible
-                ? scheme.error
-                : scheme.primary,
-            foregroundColor: widget.interruptible
-                ? scheme.onError
-                : scheme.onPrimary,
+            backgroundColor: interrupt ? scheme.error : scheme.primary,
+            foregroundColor: interrupt ? scheme.onError : scheme.onPrimary,
             disabledBackgroundColor: scheme.surfaceContainerHighest,
             disabledForegroundColor: scheme.onSurfaceVariant.withValues(
               alpha: 0.45,
             ),
             shape: const CircleBorder(),
           ),
-          onPressed: widget.interruptible
+          onPressed: interrupt
               ? widget.onInterrupt
               : (canSend ? widget.onSend : null),
           icon: AnimatedSwitcher(
@@ -697,10 +723,8 @@ class _ChatComposerState extends ConsumerState<ChatComposer> {
               child: ScaleTransition(scale: animation, child: child),
             ),
             child: Icon(
-              widget.interruptible
-                  ? Icons.stop_rounded
-                  : Icons.arrow_upward_rounded,
-              key: ValueKey(widget.interruptible),
+              interrupt ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+              key: ValueKey(interrupt),
             ),
           ),
         );

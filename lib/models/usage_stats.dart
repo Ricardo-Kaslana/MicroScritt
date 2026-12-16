@@ -6,7 +6,10 @@
 library;
 
 /// 一次 LLM 生成的用途分类(落库为 `usage_records.kind` 的字面值)。
-enum UsageKind { main, background, compact, card }
+///
+/// [btw] 是 `/btw` 临时对话:对话内容纯内存、不落库,但请求确实消耗了
+/// 上游 token,故仍按逐请求口径记账(不写会话级 token 桶、不动主写锚点)。
+enum UsageKind { main, background, compact, card, btw }
 
 /// 全量累计总览。
 class UsageSummary {

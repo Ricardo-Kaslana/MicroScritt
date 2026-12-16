@@ -15,6 +15,7 @@ import '../data/database.dart';
 import '../data/image_asset_input.dart';
 import '../data/image_asset_store.dart';
 import '../data/image_codec.dart';
+import '../data/image_guide_repository.dart';
 import '../data/memory_repository.dart';
 import '../data/message_repository.dart';
 import '../data/session_repository.dart';
@@ -412,6 +413,7 @@ class SessionImporter {
           variables: header.variables,
           variableAccess: header.variableAccess,
           memory: header.memory,
+          imageGuide: header.imageGuide,
         );
         return SessionImportResult(sessionId, characterId, reused);
       } catch (_) {
@@ -461,12 +463,17 @@ class SessionImporter {
     if (memory != null && memory is! String) {
       throw const FormatException('v5 memory 必须是字符串或 null');
     }
+    final imageGuide = decoded['imageGuide'];
+    if (imageGuide != null && imageGuide is! String) {
+      throw const FormatException('v5 imageGuide 必须是字符串或 null');
+    }
     return _V5Header(
       card: card,
       session: session,
       variables: variables,
       variableAccess: access,
       memory: memory as String?,
+      imageGuide: imageGuide as String?,
     );
   }
 
@@ -724,11 +731,15 @@ class SessionImporter {
     Map<String, dynamic>? variables,
     Map<String, dynamic>? variableAccess,
     String? memory,
+    String? imageGuide,
     List<dynamic>? skills,
   }) async {
     await _restoreVariables(db, sessionId, variables, variableAccess);
     if (memory != null && memory.trim().isNotEmpty) {
       await MemoryRepository(db).set(sessionId, memory);
+    }
+    if (imageGuide != null && imageGuide.trim().isNotEmpty) {
+      await ImageGuideRepository(db).set(sessionId, imageGuide);
     }
     if (skills != null) {
       for (final raw in skills) {
@@ -925,6 +936,7 @@ class _V5Header {
   final Map<String, dynamic>? variables;
   final Map<String, dynamic>? variableAccess;
   final String? memory;
+  final String? imageGuide;
 
   const _V5Header({
     required this.card,
@@ -932,6 +944,7 @@ class _V5Header {
     required this.variables,
     required this.variableAccess,
     required this.memory,
+    required this.imageGuide,
   });
 }
 

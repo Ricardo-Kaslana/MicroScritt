@@ -9,6 +9,7 @@ import 'package:image/image.dart' as img;
 import 'package:microscritt/data/character_repository.dart';
 import 'package:microscritt/data/database.dart';
 import 'package:microscritt/data/image_asset_store.dart';
+import 'package:microscritt/data/image_guide_repository.dart';
 import 'package:microscritt/data/memory_repository.dart';
 import 'package:microscritt/data/message_repository.dart';
 import 'package:microscritt/data/session_repository.dart';
@@ -158,6 +159,7 @@ void main() {
       source,
     ).upsert(sessionId, 'hp', '10', access: VariableAccess.full);
     await MemoryRepository(source).set(sessionId, '简洁文风');
+    await ImageGuideRepository(source).set(sessionId, '写实厚涂,冷色侧光');
     await SessionRepository(source).updateTokenUsage(
       sessionId: sessionId,
       inputTokens: 100,
@@ -242,6 +244,12 @@ void main() {
           target,
         ).bySession(result.sessionId)).last.content,
         '简洁文风',
+      );
+      expect(
+        (await ImageGuideRepository(
+          target,
+        ).bySession(result.sessionId)).single.content,
+        '写实厚涂,冷色侧光',
       );
       final usage = (await SessionRepository(target).get(result.sessionId))!;
       expect(usage.inputTokens, 100);
@@ -623,6 +631,13 @@ void main() {
       expect(
         await MemoryRepository(target).bySession(result.sessionId),
         hasLength(1),
+      );
+      // 生图指导是纯文本状态,「仅文本」导入同样必须保留。
+      expect(
+        (await ImageGuideRepository(
+          target,
+        ).bySession(result.sessionId)).single.content,
+        '写实厚涂,冷色侧光',
       );
     },
   );

@@ -1565,4 +1565,194 @@ void main() {
 
     await tester.runAsync(() => db.db.close());
   });
+
+  testWidgets(
+    'streaming growth keeps a scrolled-up viewport still (frozen draft)',
+    (tester) async {
+      // 回归:reverse 列表里草稿(index 0)在内容最底端生长,既有条目的
+      // layoutOffset 同步变大而 pixels 不变 —— 视口内可见内容整体上移,
+      // 用户上滑读历史时根本读不下去。挂起跟随后必须冻结草稿渲染,让视口
+      // 几何完全不变(靠事后 jumpTo 补偿像素会与挂起判定互相触发而抖动)。
+      late final AppDatabase db;
+      late final int sid;
+      const long = '这是一条用来撑高消息列表的正文,内容足够长,让它在测试视口里可以产生滚动范围。';
+      await tester.runAsync(() async {
+        db = await openTestDb();
+        final charId = await CharacterRepository(
+          db,
+        ).insert(const CharacterCard(name: 'Alice'));
+        sid = await SessionRepository(db).create(charId, 's');
+        for (var i = 0; i < 12; i++) {
+          await MessageRepository(db).append(
+            sessionId: sid,
+            role: i.isEven ? 'user' : 'assistant',
+            content: '$long 第 $i 段:${'呀' * 20}',
+          );
+        }
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [databaseProvider.overrideWithValue(db)],
+          child: MaterialApp(
+            home: ChatScreen(
+              sessionId: sid,
+              characterId: 1,
+              character: const CharacterCard(name: 'Alice'),
+            ),
+          ),
+        ),
+      );
+      await _settleLoaded(tester, 12);
+      await tester.pumpAndSettle();
+
+      final scrollable = find.descendant(
+        of: find.byKey(const ValueKey('messages-area')),
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(scrollable).position;
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChatScreen)),
+      );
+      final notifier = container.read(chatControllerProvider.notifier);
+      void pushDraft(String text) {
+        container.read(chatDraftProvider.notifier).set(text);
+        notifier.state = container
+            .read(chatControllerProvider)
+            .copyWith(streaming: true);
+      }
+
+      // 先进入流式,再让用户大幅上滑离开底部并停手。
+      pushDraft('开头');
+      await tester.pumpAndSettle();
+      await tester.fling(scrollable, const Offset(0, 150), 600);
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(80), reason: '应已离开贴底邻域');
+
+      // 用**屏幕上真实位置**断言:视口里某条历史气泡的顶边 y。pixels 不变
+      // 并不代表内容没动(reverse 列表里底端长高会推着既有条目上移,而
+      // pixels 可以完全不变),只断言 pixels 会让本用例空转。
+      final anchorFinder = find.textContaining('第 7 段');
+      expect(anchorFinder, findsOneWidget, reason: '视口里应有可作基准的历史消息');
+      final beforeTop = tester.getTopLeft(anchorFinder).dy;
+      final beforePixels = position.pixels;
+
+      // 草稿继续长高:每一块都让内容底端变高。挂起期间这些增长必须完全不
+      // 影响视口 —— 既有条目在屏幕上的位置一个像素都不许动。
+      var draft = '开头';
+      for (var i = 0; i < 6; i++) {
+        draft = '$draft${'追加的流式正文' * 12}';
+        pushDraft(draft);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      await tester.pumpAndSettle();
+
+      final afterTop = tester.getTopLeft(anchorFinder).dy;
+      expect(
+        afterTop,
+        closeTo(beforeTop, 0.5),
+        reason:
+            '挂起期间正在读的内容必须钉在原位(视口静止),'
+            'before=$beforeTop after=$afterTop pixels=$beforePixels',
+      );
+      expect(position.pixels, closeTo(beforePixels, 0.5), reason: '不得被拽回底部');
+
+      // 解冻后回到底部:冻结期间积压的全文一次性到位,不再滞后。
+      await tester.drag(scrollable, const Offset(0, -2000));
+      await tester.pumpAndSettle();
+      expect(position.pixels, lessThanOrEqualTo(1.0), reason: '应回到贴底');
+      expect(find.textContaining('追加的流式正文'), findsWidgets);
+
+      await tester.runAsync(() => db.db.close());
+    },
+  );
+
+  testWidgets('a small scroll up during streaming suspends auto-follow', (
+    tester,
+  ) async {
+    // 回归:小幅上滑仍落在 80px 贴底邻域内,旧口径下下一个流式块会把视口
+    // 拽回底部 —— 用户想边生成边读却读不了。
+    late final AppDatabase db;
+    late final int sid;
+    const long = '这是一条用来撑高消息列表的正文,内容足够长,让它在测试视口里可以产生滚动范围。';
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      final charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sid = await SessionRepository(db).create(charId, 's');
+      for (var i = 0; i < 12; i++) {
+        await MessageRepository(db).append(
+          sessionId: sid,
+          role: i.isEven ? 'user' : 'assistant',
+          content: '$long 第 $i 段:${'呀' * 20}',
+        );
+      }
+    });
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [databaseProvider.overrideWithValue(db)],
+        child: MaterialApp(
+          home: ChatScreen(
+            sessionId: sid,
+            characterId: 1,
+            character: const CharacterCard(name: 'Alice'),
+          ),
+        ),
+      ),
+    );
+    await _settleLoaded(tester, 12);
+    await tester.pumpAndSettle();
+
+    final scrollable = find.descendant(
+      of: find.byKey(const ValueKey('messages-area')),
+      matching: find.byType(Scrollable),
+    );
+    final position = tester.state<ScrollableState>(scrollable).position;
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ChatScreen)),
+    );
+    final notifier = container.read(chatControllerProvider.notifier);
+    void pushDraft(String text) {
+      container.read(chatDraftProvider.notifier).set(text);
+      notifier.state = container
+          .read(chatControllerProvider)
+          .copyWith(streaming: true);
+    }
+
+    pushDraft('开头');
+    await tester.pumpAndSettle();
+    await tester.fling(scrollable, const Offset(0, 20), 100);
+    await tester.pumpAndSettle();
+    final away = position.pixels;
+    expect(away, greaterThan(0), reason: '小幅上滑应离开底部');
+    expect(away, lessThanOrEqualTo(80), reason: '仍在贴底邻域内(回归面)');
+
+    // 等 500ms 墙钟宽限窗过期再发块:旧口径此时会把视口拽回底部。
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 600)),
+    );
+
+    var draft = '开头';
+    for (var i = 0; i < 4; i++) {
+      draft = '$draft${'追加的流式正文' * 12}';
+      pushDraft(draft);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    await tester.pumpAndSettle();
+
+    expect(position.pixels, greaterThan(0), reason: '不得被拽回底部');
+    expect(
+      position.pixels,
+      greaterThanOrEqualTo(away),
+      reason: '视口只会被锚定补偿推远,不会回到底部',
+    );
+
+    await tester.runAsync(() => db.db.close());
+  });
 }

@@ -131,6 +131,19 @@ class ChatState {
   /// 缓存重新读库(库里的图片/描述不变时保持原值)。
   final Map<int, int> imageRevisions;
 
+  /// `/btw` 临时对话面板是否展开(纯内存态,不跨会话/重启)。
+  final bool btwOpen;
+
+  /// `/btw` 临时对话的转录(纯内存,**绝不落 `messages` 表**):从主写当前
+  /// 完整上下文起笔的支线对话,每轮请求 = 主写上下文 + 本转录。
+  final List<ChatMessage> btwTurns;
+
+  /// `/btw` 临时对话正在流式生成(只门控本支线,不影响主写与后台)。
+  final bool btwStreaming;
+
+  /// `/btw` 临时对话最近一次失败原因(面板内展示;null = 无)。
+  final String? btwError;
+
   /// 耗时命令进行中的标识(当前仅 'compact'):/compact、软挡自动压缩与发送
   /// 管线内的硬挡压缩在 LLM 摘要期间置位 —— 灵岛进入「压缩中」活动态、发送
   /// 键切换为可中断(压缩请求响应取消信号,网络黑洞时用户不再是"连停止键
@@ -172,6 +185,10 @@ class ChatState {
     this.regeneratingImageId,
     this.imageRevisions = const {},
     this.busyCommand,
+    this.btwOpen = false,
+    this.btwTurns = const [],
+    this.btwStreaming = false,
+    this.btwError,
   });
 
   // 哨兵:让 `copyWith(error: null)` 能清除已有错误,而不是保留旧值。
@@ -213,6 +230,10 @@ class ChatState {
     Object? regeneratingImageId = _unset,
     Map<int, int>? imageRevisions,
     Object? busyCommand = _unset,
+    bool? btwOpen,
+    List<ChatMessage>? btwTurns,
+    bool? btwStreaming,
+    Object? btwError = _unset,
   }) => ChatState(
     sessionId: sessionId ?? this.sessionId,
     characterId: characterId ?? this.characterId,
@@ -267,6 +288,10 @@ class ChatState {
     busyCommand: identical(busyCommand, _unset)
         ? this.busyCommand
         : busyCommand as String?,
+    btwOpen: btwOpen ?? this.btwOpen,
+    btwTurns: btwTurns ?? this.btwTurns,
+    btwStreaming: btwStreaming ?? this.btwStreaming,
+    btwError: identical(btwError, _unset) ? this.btwError : btwError as String?,
   );
 }
 
@@ -304,5 +329,11 @@ class ChatDraftNotifier extends Notifier<String> {
 
 /// 流式草稿/命令反馈文本;高频写入,消费面仅生成中气泡与贴底跟随。
 final chatDraftProvider = NotifierProvider<ChatDraftNotifier, String>(
+  ChatDraftNotifier.new,
+);
+
+/// `/btw` 临时对话的流式草稿;与 [chatDraftProvider] 同理独立成 provider,
+/// 只有临时对话面板消费它,主写流式不会拖着整页重建。
+final btwDraftProvider = NotifierProvider<ChatDraftNotifier, String>(
   ChatDraftNotifier.new,
 );

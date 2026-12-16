@@ -1768,6 +1768,53 @@ void main() {
     });
   });
 
+  testWidgets('变量菜单提供「AI 整理变量」主动维护入口', (tester) async {
+    useTallSurface(tester);
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sessionId = await SessionRepository(db).create(charId, 's');
+      await VariableRepository(db).upsert(sessionId, 'hp', '8');
+    });
+    await tester.pumpWidget(harness());
+    await waitUntil(tester, () => find.text('hp').evaluate().isNotEmpty);
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    // 与记忆/生图指导的「重新生成」同构:有变量时才出现,后台运行中置灰。
+    expect(find.text('AI 整理变量'), findsOneWidget);
+    final item = tester.widget<PopupMenuItem<String>>(
+      find.ancestor(
+        of: find.text('AI 整理变量'),
+        matching: find.byType(PopupMenuItem<String>),
+      ),
+    );
+    expect(item.enabled, isTrue);
+
+    await tester.runAsync(() => db.db.close());
+  });
+
+  testWidgets('空变量板不提供「AI 整理变量」入口', (tester) async {
+    useTallSurface(tester);
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sessionId = await SessionRepository(db).create(charId, 's');
+    });
+    await tester.pumpWidget(harness());
+    await waitUntil(tester, () => find.text('暂无变量').evaluate().isNotEmpty);
+
+    // 空板 + 空回收站:变量标题行不渲染三点菜单,自然没有整理入口。
+    expect(find.byIcon(Icons.more_vert), findsNothing);
+    expect(find.text('AI 整理变量'), findsNothing);
+
+    await tester.runAsync(() => db.db.close());
+  });
+
   testWidgets('变量全量底单支持按名称与值检索', (tester) async {
     useTallSurface(tester);
     await tester.runAsync(() async {

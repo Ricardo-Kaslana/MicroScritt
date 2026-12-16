@@ -10,6 +10,7 @@ void main() {
     expect(slashCommandFromText('/clear'), SlashCommand.clearHistory);
     expect(slashCommandFromText('/compact'), SlashCommand.compact);
     expect(slashCommandFromText('/rerun'), SlashCommand.rerun);
+    expect(slashCommandFromText('/btw'), SlashCommand.btw);
   });
 
   test('slashCommandFromText is case-insensitive and ignores trailing text', () {
@@ -40,23 +41,29 @@ void main() {
     // 只有命令名后跟空白才是参数;紧贴的非空白字符仍是无效命令。
     expect(slashCommandMatch('/rerunx'), isNull);
     expect(slashCommandMatch('/test something')?.command, SlashCommand.test);
+    // /btw 的参数即首条临时对话内容。
+    expect(slashCommandMatch('/btw 插一句')?.command, SlashCommand.btw);
+    expect(slashCommandMatch('/btw 插一句')?.args, '插一句');
   });
 
   test('slashSuggestions suggests by prefix, none after a space', () {
     expect(slashSuggestions('/t'), [SlashCommand.test]);
     expect(slashSuggestions('/c'), [SlashCommand.continueStory, SlashCommand.clearHistory, SlashCommand.compact]);
     expect(slashSuggestions('/r'), [SlashCommand.rerun]);
+    expect(slashSuggestions('/b'), [SlashCommand.btw]);
     expect(slashSuggestions('/d'), isEmpty); // draw 已移除
     expect(slashSuggestions('/test '), isEmpty); // 已带空格 → 用户继续输入
   });
 
-  test('allSlashCommands exposes five commands with labels and descriptions', () {
-    expect(allSlashCommands, hasLength(5));
-    expect(allSlashCommands.last, SlashCommand.rerun);
+  test('allSlashCommands exposes six commands with labels and descriptions', () {
+    expect(allSlashCommands, hasLength(6));
+    expect(allSlashCommands.last, SlashCommand.btw);
     expect(slashCommandLabel[SlashCommand.compact], '主动压缩');
     expect(slashCommandDescription[SlashCommand.compact], contains('主动压缩'));
     expect(slashCommandLabel[SlashCommand.rerun], '重跑后台');
     expect(slashCommandDescription[SlashCommand.rerun], contains('重跑'));
     expect(slashCommandDescription[SlashCommand.rerun], contains('修改方向'));
+    expect(slashCommandLabel[SlashCommand.btw], '临时对话');
+    expect(slashCommandDescription[SlashCommand.btw], contains('不落库'));
   });
 }

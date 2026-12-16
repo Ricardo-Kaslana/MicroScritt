@@ -200,6 +200,10 @@ class BackgroundEngine {
   /// best-effort,单次失败率 p 经三次尝试降到 p³。
   static const int maxAttemptsPerRound = 3;
 
+  /// 变量板主动维护轮送入提示的宽历史窗条数:与 agentic 审计同宽 —— 用户主动
+  /// 触发的整理需要足够取证上下文,但仍是一次性请求,不宜把整段会话塞进来。
+  static const int maxVariableMaintenanceMessages = 30;
+
   /// 失败诊断摘要的最长字符数(状态面板文案用,防止长错误刷屏)。
   static const int maxDetailChars = 120;
 
@@ -546,6 +550,55 @@ guide itself in English tags/instructions regardless of the source language, und
       temperature: temperature,
       maxTokens: maxTokens,
       reasoningLevel: reasoningLevel,
+    );
+  }
+
+  /// 变量板主动维护(用户主动发起):把**全量变量板** + 权限 + 一段宽历史窗
+  /// 送入 LLM,产出一次整理结果 —— 合并近义键、修剪已结束/被取代的事实、修正
+  /// 与对话矛盾的値。保守优先:无证据不动键。
+  ///
+  /// 与 [run] 的区别:不看 `variable_delta`(那是增量维护的唯一来源),而是把
+  /// 宽窗当作**取证上下文**,允许据它纠正整块板;不生图、无锚定段、无重跑段。
+  /// 输出形状与增量轮一致(`variables` + `removeVariables`),因此提交仍走
+  /// 仓库的 `compareAndApply`,权限/上限/严格模式提案由事务终裁。
+  Future<BackgroundRunResult> runVariableMaintenance({
+    required String model,
+    required Map<String, String> variables,
+    required List<Message> history,
+    Set<String> deletableVariables = const {},
+    Set<String> readonlyVariables = const {},
+    bool Function()? shouldCancel,
+    Future<void>? cancelSignal,
+    double temperature = LlmModelEntry.defaultTemperature,
+    int? maxTokens,
+    ReasoningLevel reasoningLevel = ReasoningLevel.off,
+  }) async {
+    final prompt = _buildVariableMaintenancePrompt(
+      variables,
+      history,
+      deletableVariables,
+      readonlyVariables,
+    );
+    final outcome = await _runJson(
+      model: model,
+      prompt: prompt,
+      temperature: temperature,
+      maxTokens: maxTokens,
+      reasoningLevel: reasoningLevel,
+      // 成功判据:解析出 variables 字段(允许 {} 表示"无变化");缺失即重试。
+      requireVariables: true,
+      shouldCancel: shouldCancel,
+      cancelSignal: cancelSignal,
+    );
+    if (outcome is BackgroundRunFailure) return outcome;
+    // 主动轮只产出变量:其余字段一律清空(防御 LLM 多给字段)。
+    final result = (outcome as BackgroundRunSuccess).result;
+    return BackgroundRunSuccess(
+      BackgroundResult(
+        variableUpdates: result.variableUpdates,
+        variableRemovals: result.variableRemovals,
+        usage: result.usage,
+      ),
     );
   }
 
@@ -1193,7 +1246,7 @@ guide itself in English tags/instructions regardless of the source language, und
       ..writeln('# Output contract')
       ..writeln(
         '- Output exactly one JSON object and nothing else: '
-            '{"imagePrompt": "<revised English NovelAI tag string>"}',
+        '{"imagePrompt": "<revised English NovelAI tag string>"}',
       )
       ..writeln(
         '- No markdown fences, no preamble, no commentary, no thinking tags. "imagePrompt" is '
@@ -1492,6 +1545,116 @@ guide itself in English tags/instructions regardless of the source language, und
       ..writeln('Full conversation transcript (oldest first):')
       ..write(transcript);
     return instruction.toString();
+  }
+
+  /// 变量板主动维护的提示词([runVariableMaintenance] 用):整理契约 + 宽历史窗
+  /// 取证段 + 全量变量板 + 既有键权限。数据段一律复用 `background_prompt.dart`
+  /// 的共享 builder(与增量维护/agentic 审计对模型呈现的段落逐字同构),契约文本
+  /// 单独写在这里 —— 整理语义与增量维护刻意不同:增量轮只从 variable_delta
+  /// 取变化,整理轮可据宽窗纠正整块板,但保守优先。
+  static String _buildVariableMaintenancePrompt(
+    Map<String, String> variables,
+    List<Message> history,
+    Set<String> deletableVariables,
+    Set<String> readonlyVariables,
+  ) {
+    final instruction = StringBuffer()
+      ..writeln(
+        'You are the background variable-board maintainer for a roleplay session. The user asked '
+        'for a one-off tidy-up: inspect the whole state board against the recent conversation and '
+        'emit ONE machine-readable JSON object of corrections. You are not a chat participant: '
+        'never write prose, never reply to the user, never explain.',
+      )
+      ..writeln()
+      ..writeln('# Output contract')
+      ..writeln(
+        '- Output exactly one JSON object and nothing else: no markdown fences, no preamble, '
+        'no commentary, no thinking tags.',
+      )
+      ..writeln(
+        '- Shape: {"variables": {"<key>": "<value>", ...}, "removeVariables": ["<exact existing '
+        'key>", ...]}. Use only these keys, valid JSON only (double quotes, no trailing commas).',
+      )
+      ..writeln(
+        '- Always include both keys; use {} and [] when nothing needs changing.',
+      )
+      ..writeln()
+      ..writeln('# How to read the context')
+      ..writeln(
+        '- audit_history is a wide window of recent conversation turns and your EVIDENCE for '
+        'tidying the board. Unlike per-turn maintenance, you MAY correct the board based on this '
+        'wider evidence.',
+      )
+      ..writeln(
+        '- The variables section is the current full board; variable_access lists permissions for '
+        'existing keys. Both are read-only inputs.',
+      )
+      ..writeln()
+      ..writeln('# variables')
+      ..writeln(
+        '- Variables are the session\'s durable state board: short key-value pairs for facts that '
+        'persist and change across the story (location, time, condition, goals, relationships, '
+        'possessions, ongoing effects). Not a per-scene summary.',
+      )
+      ..writeln(
+        '- Emit only keys whose value you are CHANGING, as {"key": new_value}. Never restate '
+        'unchanged keys.',
+      )
+      ..writeln()
+      ..writeln('# Maintenance goals')
+      ..writeln(
+        '- Merge near-duplicate or synonym keys: pick one canonical key, set it to the '
+        'consolidated value, and removeVariables the aliases (each alias removal counts toward '
+        'the limit).',
+      )
+      ..writeln(
+        '- Prune facts that have ended, been left behind, or been permanently superseded, when '
+        'the evidence clearly shows it.',
+      )
+      ..writeln('- Fix values that contradict the conversation evidence.')
+      ..writeln()
+      ..writeln('# Conservative first')
+      ..writeln(
+        '- When unsure, DO NOT touch a key. Never remove or rewrite a key merely because the board '
+        'looks cluttered or you cannot find its source; absence of evidence is not evidence of '
+        'absence.',
+      )
+      ..writeln(
+        '- Prefer leaving a still-meaningful key intact (or updating it to a neutral value) over '
+        'deleting it. Do not invent new facts; new keys are allowed only when consolidating '
+        'existing state, not for transient scene details.',
+      )
+      ..writeln()
+      ..writeln('# Hard limits and permissions')
+      ..writeln(
+        '- Preserve existing keys exactly, including whitespace; keys must not be empty or '
+        'whitespace-only. Values are JSON scalars: strings, finite numbers or booleans; never '
+        'null, objects or arrays.',
+      )
+      ..writeln(
+        '- Delete only via removeVariables with the key\'s EXACT existing name. Only keys listed '
+        'under variable_access.deletable may be removed; readonly keys must never be updated or '
+        'removed; all other existing keys may be updated but never removed.',
+      )
+      ..writeln(
+        '- At most 5 removals per run. A key must never appear in both variables and '
+        'removeVariables.',
+      )
+      ..writeln(
+        '- In strict confirmation mode your removals become proposals the user must approve; '
+        'emit them the same way.',
+      );
+
+    return [
+      backgroundTag(
+        'variable_maintenance',
+        'Variable board maintenance contract: the output format and rules for this run.',
+        instruction.toString().trimRight(),
+      ),
+      auditHistorySection(history),
+      variablesSection(variables),
+      variableAccessSection(deletableVariables, readonlyVariables),
+    ].join('\n\n');
   }
 
   /// 常驻(恒定且启用)世界书文本:按 position 排序后完整拼合 —— 后台世界书

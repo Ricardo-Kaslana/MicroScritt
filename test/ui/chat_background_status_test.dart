@@ -19,6 +19,7 @@ import 'package:microscritt/models/llm_tool.dart';
 import 'package:microscritt/state/chat_controller.dart';
 import 'package:microscritt/state/providers.dart';
 import 'package:microscritt/ui/chat_screen.dart';
+import '../support/image_fixture.dart';
 import '../support/scripted_llm_backend.dart';
 import '../support/test_database.dart';
 
@@ -540,6 +541,467 @@ void main() {
     await tester.tap(find.text('忽略本批建议'));
     await tester.pumpAndSettle();
     expect(find.text('下一步建议'), findsNothing);
+    expect(find.text('我环顾四周。'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => db.db.close());
+  });
+
+  testWidgets('minimizing suggestions keeps the batch and can expand again', (
+    tester,
+  ) async {
+    late final AppDatabase db;
+    late final int charId;
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sessionId = await SessionRepository(db).create(charId, 's1');
+    });
+
+    List<LlmEvent> step(String name, Map<String, Object?> args) => [
+      ToolCallsEvent([
+        ToolCall(id: name, name: name, arguments: jsonEncode(args)),
+      ]),
+      const DoneEvent(),
+    ];
+    final backend = ScriptedLlmBackend([
+      [const TextDelta('reply.'), const DoneEvent()],
+      step('setNextSuggestions', {
+        'suggestions': ['我环顾四周。', '我后退半步。'],
+      }),
+      step('finish', const {}),
+    ]);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          backendConfigProvider.overrideWith(
+            (ref) => const BackendConfig(
+              provider: BackendProvider.openai,
+              baseUrl: 'https://x',
+              apiKey: 'k',
+              model: 'm',
+            ),
+          ),
+          backendProvider.overrideWith((ref) => backend),
+          appSettingsProvider.overrideWith(
+            (ref) => const AppSettings(
+              backgroundMode: BackgroundMode.agentic,
+              backgroundNextSuggestions: true,
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: ChatScreen(
+            sessionId: sessionId,
+            characterId: charId,
+            character: const CharacterCard(name: 'Alice'),
+          ),
+        ),
+      ),
+    );
+    await _pumpUntilLoaded(tester);
+
+    await tester.enterText(find.byType(TextField), 'hi');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+        if (find.text('下一步建议').evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+    });
+    expect(find.text('下一步建议'), findsOneWidget);
+
+    // 最小化只收起底单:批次留在输入卡上方的短条里,不算丢弃。
+    final areaBefore = tester.getRect(
+      find.byKey(const ValueKey('messages-area')),
+    );
+    await tester.tap(find.text('最小化'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议'), findsNothing);
+    expect(find.text('我环顾四周。'), findsNothing);
+    expect(find.text('下一步建议 · 2 条'), findsOneWidget);
+
+    // 短条必须落在输入卡横向范围内,且明显比输入卡窄(不是整行横幅)。
+    final bar = tester.getRect(find.text('下一步建议 · 2 条'));
+    final card = tester.getRect(find.byKey(const ValueKey('composer_card')));
+    expect(bar.left, greaterThanOrEqualTo(card.left));
+    expect(bar.right, lessThanOrEqualTo(card.right));
+    expect(bar.width, lessThan(card.width * 0.6));
+    // 悬浮而非占位:短条在输入卡上方,且消息区高度不因最小化而变化
+    // (不顶着气泡把列表顶上去)。
+    expect(bar.bottom, lessThanOrEqualTo(card.top));
+    expect(
+      tester.getRect(find.byKey(const ValueKey('messages-area'))).height,
+      areaBefore.height,
+    );
+
+    // 点入口条重新展开同一批。
+    await tester.tap(find.text('下一步建议 · 2 条'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议'), findsOneWidget);
+    expect(find.text('我环顾四周。'), findsOneWidget);
+    expect(find.text('我后退半步。'), findsOneWidget);
+
+    // 下滑收起同样按最小化处理(不丢批),防手滑把整批关掉。
+    await tester.drag(find.text('下一步建议'), const Offset(0, 500));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议'), findsNothing);
+    expect(find.text('下一步建议 · 2 条'), findsOneWidget);
+
+    // 再展开一次:标题行的「忽略」才彻底关闭,底单与入口条一起消失。
+    await tester.tap(find.text('下一步建议 · 2 条'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议'), findsOneWidget);
+    await tester.tap(find.text('忽略'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议'), findsNothing);
+    expect(find.text('下一步建议 · 2 条'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.runAsync(() => db.db.close());
+  });
+
+  testWidgets(
+    'deleting the latest image after minimizing keeps the suggestion strip',
+    (tester) async {
+      // 回归:最小化后删掉最近的图片消息,`_invalidateBackground` 曾连建议批
+      // 一起清空,输入卡上方的短条随之消失。历史改写不应吞掉纯内存的建议批。
+      late final AppDatabase db;
+      late final int charId;
+      late final int imageId;
+      await tester.runAsync(() async {
+        db = await openTestDb();
+        charId = await CharacterRepository(
+          db,
+        ).insert(const CharacterCard(name: 'Alice'));
+        sessionId = await SessionRepository(db).create(charId, 's1');
+        // 纯图无正文行:删图即整行移除,走 _invalidateBackground 分支。
+        final hash = await putTestImage(db);
+        final row = await MessageRepository(db).append(
+          sessionId: sessionId,
+          role: 'assistant',
+          content: '',
+          imageHash: hash,
+        );
+        imageId = row.id!;
+      });
+
+      List<LlmEvent> step(String name, Map<String, Object?> args) => [
+        ToolCallsEvent([
+          ToolCall(id: name, name: name, arguments: jsonEncode(args)),
+        ]),
+        const DoneEvent(),
+      ];
+      final backend = ScriptedLlmBackend([
+        [const TextDelta('reply.'), const DoneEvent()],
+        step('setNextSuggestions', {
+          'suggestions': ['我环顾四周。', '我后退半步。'],
+        }),
+        step('finish', const {}),
+      ]);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            backendConfigProvider.overrideWith(
+              (ref) => const BackendConfig(
+                provider: BackendProvider.openai,
+                baseUrl: 'https://x',
+                apiKey: 'k',
+                model: 'm',
+              ),
+            ),
+            backendProvider.overrideWith((ref) => backend),
+            appSettingsProvider.overrideWith(
+              (ref) => const AppSettings(
+                backgroundMode: BackgroundMode.agentic,
+                backgroundNextSuggestions: true,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: ChatScreen(
+              sessionId: sessionId,
+              characterId: charId,
+              character: const CharacterCard(name: 'Alice'),
+            ),
+          ),
+        ),
+      );
+      await _pumpUntilLoaded(tester);
+
+      await tester.enterText(find.byType(TextField), 'hi');
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+
+      await tester.runAsync(() async {
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          if (find.text('下一步建议').evaluate().isNotEmpty) break;
+        }
+      });
+      // 底单入场动画按有限帧推进(不用 pumpAndSettle:并行负载下可能等不到
+      // 静止;图片占位转圈也会让它永不收敛)。
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('下一步建议'), findsOneWidget);
+      await tester.tap(find.text('最小化'));
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('下一步建议 · 2 条'), findsOneWidget);
+
+      // 最小化态下删掉最近的图片消息(与全屏查看器「删除图片」同一条链路)。
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(ChatScreen)),
+      );
+      await tester.runAsync(
+        () => container
+            .read(chatControllerProvider.notifier)
+            .deleteMessageImage(imageId),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(
+        container.read(chatControllerProvider).nextSuggestions,
+        hasLength(2),
+        reason: '删图不应吞掉建议批',
+      );
+      expect(find.text('下一步建议 · 2 条'), findsOneWidget);
+
+      // 入口条仍可展开同一批。
+      await tester.tap(find.text('下一步建议 · 2 条'));
+      await tester.pumpAndSettle();
+      expect(find.text('我环顾四周。'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => db.db.close());
+    },
+  );
+
+  testWidgets(
+    'suggestions produced while another route covers the chat page show on return',
+    (tester) async {
+      late final AppDatabase db;
+      late final int charId;
+      await tester.runAsync(() async {
+        db = await openTestDb();
+        charId = await CharacterRepository(
+          db,
+        ).insert(const CharacterCard(name: 'Alice'));
+        sessionId = await SessionRepository(db).create(charId, 's1');
+      });
+
+      List<LlmEvent> step(String name, Map<String, Object?> args) => [
+        ToolCallsEvent([
+          ToolCall(id: name, name: name, arguments: jsonEncode(args)),
+        ]),
+        const DoneEvent(),
+      ];
+      // 后台两步都卡在 gate 上:先盖住聊天页,再放行让建议在盖住期间产出。
+      final gate1 = Completer<void>();
+      final gate2 = Completer<void>();
+      final backend = ScriptedLlmBackend(
+        [
+          [const TextDelta('reply.'), const DoneEvent()],
+          step('setNextSuggestions', {
+            'suggestions': ['我环顾四周。'],
+          }),
+          step('finish', const {}),
+        ],
+        gates: {1: gate1, 2: gate2},
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            databaseProvider.overrideWithValue(db),
+            backendConfigProvider.overrideWith(
+              (ref) => const BackendConfig(
+                provider: BackendProvider.openai,
+                baseUrl: 'https://x',
+                apiKey: 'k',
+                model: 'm',
+              ),
+            ),
+            backendProvider.overrideWith((ref) => backend),
+            appSettingsProvider.overrideWith(
+              (ref) => const AppSettings(
+                backgroundMode: BackgroundMode.agentic,
+                backgroundNextSuggestions: true,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            home: ChatScreen(
+              sessionId: sessionId,
+              characterId: charId,
+              character: const CharacterCard(name: 'Alice'),
+            ),
+          ),
+        ),
+      );
+      await _pumpUntilLoaded(tester);
+
+      await tester.enterText(find.byType(TextField), 'hi');
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+
+      // 等后台轮起步(卡在 gate 上)再盖住页面,避免竞态。
+      await tester.runAsync(() async {
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          if (backend.calls >= 2) break;
+        }
+      });
+      final chatContext = tester.element(find.byType(ChatScreen));
+      final container = ProviderScope.containerOf(chatContext);
+      unawaited(
+        Navigator.of(chatContext).push(
+          MaterialPageRoute<void>(
+            builder: (_) => const Scaffold(body: Center(child: Text('cover'))),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.runAsync(() async {
+        gate1.complete();
+        gate2.complete();
+        for (var i = 0; i < 100; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          if (container.read(chatControllerProvider).nextSuggestions.isNotEmpty) {
+            break;
+          }
+        }
+        await tester.pump();
+      });
+      // 盖住期间不弹,但批次必须留着(以前这里直接丢弃)。
+      expect(
+        container.read(chatControllerProvider).nextSuggestions,
+        isNotEmpty,
+      );
+      expect(find.text('下一步建议'), findsNothing);
+
+      Navigator.of(chatContext).pop();
+      await tester.pumpAndSettle();
+      expect(find.text('下一步建议'), findsOneWidget);
+      expect(find.text('我环顾四周。'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => db.db.close());
+    },
+  );
+
+  testWidgets('re-entering the session never presents the stale batch', (
+    tester,
+  ) async {
+    late final AppDatabase db;
+    late final int charId;
+    await tester.runAsync(() async {
+      db = await openTestDb();
+      charId = await CharacterRepository(
+        db,
+      ).insert(const CharacterCard(name: 'Alice'));
+      sessionId = await SessionRepository(db).create(charId, 's1');
+    });
+
+    List<LlmEvent> step(String name, Map<String, Object?> args) => [
+      ToolCallsEvent([
+        ToolCall(id: name, name: name, arguments: jsonEncode(args)),
+      ]),
+      const DoneEvent(),
+    ];
+    final backend = ScriptedLlmBackend([
+      [const TextDelta('reply.'), const DoneEvent()],
+      step('setNextSuggestions', {
+        'suggestions': ['我环顾四周。', '我后退半步。'],
+      }),
+      step('finish', const {}),
+    ]);
+
+    final navKey = GlobalKey<NavigatorState>();
+    Widget chat() => ChatScreen(
+      sessionId: sessionId,
+      characterId: charId,
+      character: const CharacterCard(name: 'Alice'),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          databaseProvider.overrideWithValue(db),
+          backendConfigProvider.overrideWith(
+            (ref) => const BackendConfig(
+              provider: BackendProvider.openai,
+              baseUrl: 'https://x',
+              apiKey: 'k',
+              model: 'm',
+            ),
+          ),
+          backendProvider.overrideWith((ref) => backend),
+          appSettingsProvider.overrideWith(
+            (ref) => const AppSettings(
+              backgroundMode: BackgroundMode.agentic,
+              backgroundNextSuggestions: true,
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          navigatorKey: navKey,
+          home: const Scaffold(body: SizedBox.shrink()),
+        ),
+      ),
+    );
+    navKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => chat()));
+    await tester.pump();
+    await _pumpUntilLoaded(tester);
+
+    await tester.enterText(find.byType(TextField), 'hi');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump();
+
+    await tester.runAsync(() async {
+      for (var i = 0; i < 100; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        await tester.pump();
+        if (find.text('下一步建议').evaluate().isNotEmpty) break;
+      }
+      await tester.pumpAndSettle();
+    });
+    expect(find.text('下一步建议'), findsOneWidget);
+
+    // 最小化后批次仍留在控制器里(纯内存态),随后退出并重进同一会话。
+    await tester.tap(find.text('最小化'));
+    await tester.pumpAndSettle();
+    expect(find.text('下一步建议 · 2 条'), findsOneWidget);
+
+    navKey.currentState!.pop();
+    await tester.pumpAndSettle();
+
+    navKey.currentState!.push(MaterialPageRoute<void>(builder: (_) => chat()));
+    // 重进首帧控制器里仍是上一轮的残留批次(load 尚未落定):底单绝不能弹,
+    // 否则「最小化」会因为批次已被 load 清空而凭空消失,点条目更会发出过期建议。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('下一步建议'), findsNothing);
+    await _pumpUntilLoaded(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('下一步建议'), findsNothing);
+    expect(find.text('下一步建议 · 2 条'), findsNothing);
     expect(find.text('我环顾四周。'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());

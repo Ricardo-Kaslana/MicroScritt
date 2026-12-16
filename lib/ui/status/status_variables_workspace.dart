@@ -9,8 +9,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../engine/background_status.dart';
 import '../../models/variable.dart';
+import '../../state/chat_controller.dart';
 import '../../state/providers.dart';
+import '../common/app_menu.dart';
 import '../common/app_search_field.dart';
 import '../common/async_section.dart';
 import '../common/confirm_dialog.dart';
@@ -196,6 +199,12 @@ class _StatusVariablesWorkspaceState
       data: (list) => '${list.length} 项',
       orElse: () => null,
     );
+    // 后台运行中时主动维护入口置灰(与记忆/生图指导的「重新生成」同一语义)。
+    final running = ref.watch(
+      chatControllerProvider.select(
+        (s) => s.backgroundStatus == BackgroundStatus.running,
+      ),
+    );
 
     return StatusWorkspaceFrame(
       header: StatusWorkspaceHeader(
@@ -237,7 +246,27 @@ class _StatusVariablesWorkspaceState
             label: '新增变量',
             onPressed: _isEditing ? null : () => _startAdd(),
           ),
-          if (!_isEditing) StatusClearMenuButton(onClear: _clearAll),
+          // AI 主动轮与清空统一收进三点菜单:宽屏头部只留主操作。
+          if (!_isEditing)
+            StatusMoreMenuButton(
+              onClear: _clearAll,
+              actions: [
+                if (rows.isNotEmpty)
+                  MenuAction(
+                    value: 'maintain',
+                    label: 'AI 整理变量',
+                    icon: Icons.auto_awesome,
+                    // 运行中保留入口但置灰(与记忆/生图指导的「重新生成」同语义)。
+                    enabled: !running,
+                  ),
+              ],
+              onSelected: (action) {
+                if (action != 'maintain') return;
+                // 主动轮自带状态文案与视图失效,UI 侧不 await、不刷新上下文
+                // (变量不进主写组装)。
+                ref.read(chatControllerProvider.notifier).maintainVariables();
+              },
+            ),
         ],
       ),
       child: Column(

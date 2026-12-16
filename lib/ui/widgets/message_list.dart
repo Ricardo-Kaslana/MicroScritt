@@ -24,7 +24,8 @@ import 'rich_message_text.dart';
 /// 消息气泡的操作入口:复制 / 编辑 / 删除 / 重新生成(仅助手)/
 /// 按要求重写(仅最新一条有正文的助手回复,其后允许跟图片消息)/
 /// 重新发送(仅用户,把该条输入原样重发一遍)/
-/// 重新生成 / 按要求重新生成(带原始描述的图片)/ 进入多选 / 下载图片。
+/// 重新生成 / 按要求重新生成 / 查看提示词(带原始描述的图片)/ 进入多选 /
+/// 下载图片。
 enum MessageAction {
   copy,
   edit,
@@ -34,6 +35,7 @@ enum MessageAction {
   resend,
   regenerateImage,
   reviseImagePrompt,
+  viewImagePrompt,
   select,
   download,
 }
@@ -855,50 +857,54 @@ class MessageListState extends State<MessageList> {
         return _columnRow(
           windowWidth,
           key: const ValueKey('draft-bubble'),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 2, 12, 0),
-                  child: Semantics(
-                    button: widget.onAssistantAvatarTap != null,
-                    label: widget.onAssistantAvatarTap == null
-                        ? null
-                        : '查看角色资料',
-                    child: GestureDetector(
-                      onTap: widget.onAssistantAvatarTap,
-                      child: CircleAvatar(
-                        radius: kMessageAvatarRadius,
-                        // foregroundImage 失败时下方 child 占位自然露出,
-                        // 坏图不会再留一个空白圆。
-                        foregroundImage: widget.assistantAvatarImage,
-                        onForegroundImageError:
-                            widget.assistantAvatarImage == null
-                            ? null
-                            : (_, __) {},
-                        child: const Icon(Icons.person_outline, size: 20),
+          // 草稿是流式期间唯一高频重绘的条目:单独一层 RepaintBoundary,让它的
+          // 重绘不牵连整张列表(历史气泡与背景层保持各自的缓存层)。
+          child: RepaintBoundary(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 2, 12, 0),
+                    child: Semantics(
+                      button: widget.onAssistantAvatarTap != null,
+                      label: widget.onAssistantAvatarTap == null
+                          ? null
+                          : '查看角色资料',
+                      child: GestureDetector(
+                        onTap: widget.onAssistantAvatarTap,
+                        child: CircleAvatar(
+                          radius: kMessageAvatarRadius,
+                          // foregroundImage 失败时下方 child 占位自然露出,
+                          // 坏图不会再留一个空白圆。
+                          foregroundImage: widget.assistantAvatarImage,
+                          onForegroundImageError:
+                              widget.assistantAvatarImage == null
+                              ? null
+                              : (_, __) {},
+                          child: const Icon(Icons.person_outline, size: 20),
+                        ),
                       ),
                     ),
                   ),
-                ),
-                ChatBubbleFrame(
-                  isUser: false,
-                  // 草稿紧跟用户消息 → 是新的一组;跟在助手消息后 → 并入该组。
-                  groupStart: draftIsUser || lastVisible == null,
-                  groupEnd: true,
-                  style: widget.assistantBubbleStyle,
-                  // 草稿气泡复用助手气泡的宽度上限(与输入卡同宽/移动满宽)。
-                  constraints: BoxConstraints(
-                    maxWidth: assistantBubbleMaxWidth(context),
+                  ChatBubbleFrame(
+                    isUser: false,
+                    // 草稿紧跟用户消息 → 是新的一组;跟在助手消息后 → 并入该组。
+                    groupStart: draftIsUser || lastVisible == null,
+                    groupEnd: true,
+                    style: widget.assistantBubbleStyle,
+                    // 草稿气泡复用助手气泡的宽度上限(与输入卡同宽/移动满宽)。
+                    constraints: BoxConstraints(
+                      maxWidth: assistantBubbleMaxWidth(context),
+                    ),
+                    child: widget.draft.isEmpty && widget.streaming
+                        ? const _TypingDots(key: ValueKey('typing-dots'))
+                        : _draftBody(context),
                   ),
-                  child: widget.draft.isEmpty && widget.streaming
-                      ? const _TypingDots(key: ValueKey('typing-dots'))
-                      : _draftBody(context),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         );

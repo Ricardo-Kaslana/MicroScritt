@@ -960,6 +960,118 @@ class Orchestrator {
     return BackgroundTurnResult.applied(result);
   }
 
+  /// 变量板主动维护(用户触发):独立于 delta 维护的一次 legacy 单发轮。读全量
+  /// 变量板 + 权限 + 最近 [BackgroundEngine.maxVariableMaintenanceMessages] 条
+  /// 宽历史窗取证,经引擎产出整理结果(合并近义键/修剪陈旧事实/修正矛盾),
+  /// 提交仍走原 [VariableRepository.compareAndApply] 一次原子写回。
+  ///
+  /// **不推进 delta 游标、不生图、不消费增量** —— 返回的 cursorSeq 恒 null,
+  /// 调用方据此与正常维护轮区分。空板/空对话良性跳过(省一次 LLM 调用);
+  /// 失败/冲突 best-effort,只进状态面板。宽窗含压缩行(陈旧事实的证据常在
+  /// 已压缩段)。
+  Future<BackgroundTurnResult> maintainVariables({
+    required int sessionId,
+    required String model,
+    bool confirmVariableDeletions = false,
+    bool Function()? shouldCancel,
+    Future<void>? cancelSignal,
+    double temperature = LlmModelEntry.defaultTemperature,
+    int? maxTokens,
+    ReasoningLevel reasoningLevel = ReasoningLevel.off,
+    Set<String> stripSkillNames = const {},
+  }) async {
+    if (shouldCancel?.call() ?? false) {
+      return BackgroundTurnResult.failed(BackgroundFailureReason.cancelled);
+    }
+    final allMessages = await messages.bySession(sessionId);
+    final conversation = allMessages
+        .where((m) => m.isChat && m.role != 'system' && m.content.isNotEmpty)
+        .toList();
+    if (conversation.isEmpty) {
+      return BackgroundTurnResult.skipped('无对话可整理,变量维护已跳过');
+    }
+    final snapshot = await variables.snapshot(sessionId);
+    if (snapshot.values.isEmpty) {
+      return BackgroundTurnResult.skipped('变量板为空,变量维护已跳过');
+    }
+    if (shouldCancel?.call() ?? false) {
+      return BackgroundTurnResult.failed(BackgroundFailureReason.cancelled);
+    }
+    final history = [
+      for (final m in _trim(
+        conversation,
+        BackgroundEngine.maxVariableMaintenanceMessages,
+      ))
+        m.copyWith(
+          content: ContextAssembler.withoutSkillTokens(
+            m.content,
+            stripSkillNames,
+          ),
+        ),
+    ];
+    final deletable = <String>{
+      for (final e in snapshot.access.entries)
+        if (e.value == VariableAccess.full) e.key,
+    };
+    final readonly = <String>{
+      for (final e in snapshot.access.entries)
+        if (e.value == VariableAccess.readonly) e.key,
+    };
+    final outcome = await engine.runVariableMaintenance(
+      model: model,
+      variables: snapshot.values,
+      history: history,
+      deletableVariables: deletable,
+      readonlyVariables: readonly,
+      shouldCancel: shouldCancel,
+      cancelSignal: cancelSignal,
+      temperature: temperature,
+      maxTokens: maxTokens,
+      reasoningLevel: reasoningLevel,
+    );
+    if (outcome is BackgroundRunFailure) {
+      return BackgroundTurnResult.failed(
+        outcome.reason,
+        outcome.detail,
+        outcome.usage,
+      );
+    }
+    final produced = (outcome as BackgroundRunSuccess).result;
+    if (shouldCancel?.call() ?? false) {
+      return BackgroundTurnResult.failed(
+        BackgroundFailureReason.cancelled,
+        null,
+        produced.usage,
+      );
+    }
+    final applied = await variables.compareAndApply(
+      sessionId,
+      expectedRevision: snapshot.revision,
+      updates: produced.variableUpdates,
+      removals: produced.variableRemovals,
+      confirmRemovals: confirmVariableDeletions,
+      shouldCancel: shouldCancel,
+    );
+    if (!applied.applied) {
+      return (shouldCancel?.call() ?? false)
+          ? BackgroundTurnResult.failed(
+              BackgroundFailureReason.cancelled,
+              null,
+              produced.usage,
+            )
+          : BackgroundTurnResult.conflict(usage: produced.usage);
+    }
+    // 摘要与落库结果一致:权限拒绝/超限/严格提案不得冒充"已应用"。
+    final result = BackgroundResult(
+      variableUpdates: applied.updates,
+      addedVariables: _countAdditions(snapshot.values, applied.updates),
+      variableRemovals: applied.removals,
+      variableRemovalProposals: applied.proposedRemovals,
+      usage: produced.usage,
+    );
+    return BackgroundTurnResult.applied(result);
+  }
+
   /// 单张图片的提示词修订:读取目标图片**生成时点之前**的对话窗口 + 生图指导/
   /// 角色/记忆锚定,交给后台引擎产出一段新的英文描述。只读 + 一次 LLM 调用,
   /// 不写库、不生图;是否重绘由用户确认后走控制器的单图替换路径。

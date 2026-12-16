@@ -288,6 +288,12 @@ void main() {
     ]);
     expect(state.backgroundSummary, isNot(contains('建议')));
 
+    // 历史改写(删最近一条消息)不清建议批:同一会话内的局部改写不代表
+    // 用户不要这批建议,清掉会让最小化后的入口条凭空消失。
+    final last = container.read(chatControllerProvider).messages.last;
+    await controller.deleteMessage(last.id!);
+    expect(container.read(chatControllerProvider).nextSuggestions, hasLength(2));
+
     controller.dismissNextSuggestions();
     expect(container.read(chatControllerProvider).nextSuggestions, isEmpty);
   });

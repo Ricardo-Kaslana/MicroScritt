@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:microscritt/data/character_repository.dart';
 import 'package:microscritt/data/database.dart';
+import 'package:microscritt/data/image_guide_repository.dart';
 import 'package:microscritt/data/memory_repository.dart';
 import 'package:microscritt/data/message_repository.dart';
 import 'package:microscritt/data/session_repository.dart';
@@ -105,6 +106,7 @@ void main() {
         db,
       ).upsert(sessionId, 'constant', 'gold', access: VariableAccess.readonly);
       await MemoryRepository(db).set(sessionId, '用户喜欢简洁文风');
+      await ImageGuideRepository(db).set(sessionId, '写实厚涂,冷色侧光');
       await SessionRepository(db).updateTokenUsage(
         sessionId: sessionId,
         inputTokens: 100,
@@ -128,6 +130,7 @@ void main() {
         expect(meta['variables'], {'hp': '10', 'constant': 'gold'});
         expect(meta['variableAccess'], {'hp': 'full', 'constant': 'readonly'});
         expect(meta['memory'], '用户喜欢简洁文风');
+        expect(meta['imageGuide'], '写实厚涂,冷色侧光');
         expect(meta.containsKey('skills'), isFalse);
 
         final rows = await _messages(reader);
@@ -209,6 +212,7 @@ void main() {
         expect(meta['character'], isEmpty);
         expect(meta.containsKey('session'), isFalse);
         expect(meta['memory'], isNull);
+        expect(meta['imageGuide'], isNull);
         expect(await _messages(unknown), isEmpty);
         expect(unknown.entries, hasLength(2));
       } finally {

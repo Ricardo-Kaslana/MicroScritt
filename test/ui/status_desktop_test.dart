@@ -140,10 +140,18 @@ void main() {
     for (final header in ['键', '值', '权限', '操作']) {
       expect(find.text(header), findsOneWidget);
     }
-    // 头部动作统一为:文字次操作 + tonal 主操作 + 溢出菜单。
+    // 头部动作:tonal 主操作 + 溢出菜单(AI 主动轮与清空都收进菜单)。
     expect(find.text('回收站'), findsOneWidget);
     expect(find.byKey(const ValueKey('variable_add_button')), findsOneWidget);
     expect(find.byTooltip('更多操作'), findsOneWidget);
+    expect(find.text('AI 整理变量'), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    // 变量主动维护入口(有变量时才出现,后台运行中置灰)。
+    expect(find.text('AI 整理变量'), findsOneWidget);
+    expect(find.text('清空'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
 
     await openSection(tester, 'memory');
     await waitUntil(
@@ -157,9 +165,14 @@ void main() {
     expect(find.byKey(const ValueKey('memory_info_rail')), findsOneWidget);
     expect(find.text('上下文第 0 条'), findsOneWidget);
     expect(find.textContaining('旧记忆'), findsOneWidget);
-    expect(find.text('重新生成'), findsOneWidget);
     expect(find.byKey(const ValueKey('memory_edit_button')), findsOneWidget);
-    expect(find.byTooltip('更多操作'), findsOneWidget);
+    // 「重新生成」收进溢出菜单,头部不再占位。
+    expect(find.text('重新生成'), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新生成'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
 
     await openSection(tester, 'imageGuide');
     await waitUntil(
@@ -173,14 +186,15 @@ void main() {
     expect(find.text('保存即生效'), findsOneWidget);
     expect(find.textContaining('old guide'), findsOneWidget);
     expect(
-      find.byKey(const ValueKey('image_guide_regenerate_button')),
-      findsOneWidget,
-    );
-    expect(
       find.byKey(const ValueKey('image_guide_edit_button')),
       findsOneWidget,
     );
-    expect(find.byTooltip('更多操作'), findsOneWidget);
+    expect(find.text('重新生成'), findsNothing);
+    await tester.tap(find.byTooltip('更多操作'));
+    await tester.pumpAndSettle();
+    expect(find.text('重新生成'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
 
     await closeDb(tester);
   });
@@ -594,17 +608,12 @@ void main() {
     await openDesktop(tester, settings: const AppSettings());
     await waitUntil(
       tester,
-      () => find
-          .widgetWithText(SwitchListTile, '变量注入主写')
-          .evaluate()
-          .isNotEmpty,
+      () => find.widgetWithText(SwitchListTile, '变量注入主写').evaluate().isNotEmpty,
     );
     expect(tester.takeException(), isNull);
     expect(
       tester
-          .widget<SwitchListTile>(
-            find.widgetWithText(SwitchListTile, '变量注入主写'),
-          )
+          .widget<SwitchListTile>(find.widgetWithText(SwitchListTile, '变量注入主写'))
           .onChanged,
       isNull,
     );

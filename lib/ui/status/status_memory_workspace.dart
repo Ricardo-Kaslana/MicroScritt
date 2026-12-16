@@ -12,6 +12,7 @@ import '../../models/memory.dart';
 import '../../engine/background_status.dart';
 import '../../state/chat_controller.dart';
 import '../../state/providers.dart';
+import '../common/app_menu.dart';
 import '../common/confirm_dialog.dart';
 import '../common/empty_state.dart';
 import '../common/form_field.dart';
@@ -146,22 +147,29 @@ class _StatusMemoryWorkspaceState extends ConsumerState<StatusMemoryWorkspace> {
             '修改后需显式应用到上下文。',
         actions: [
           if (!_editing && memory != null) ...[
-            StatusSecondaryAction(
-              icon: Icons.auto_awesome,
-              label: '重新生成',
-              onPressed: running
-                  ? null
-                  : () => ref
-                        .read(chatControllerProvider.notifier)
-                        .regenerateMemory(),
-            ),
             StatusPrimaryAction(
               buttonKey: const ValueKey('memory_edit_button'),
               icon: Icons.edit_outlined,
               label: '编辑',
               onPressed: () => _beginEdit(memory.content),
             ),
-            StatusClearMenuButton(onClear: _clear),
+            // AI 主动轮与清空统一收进三点菜单:宽屏头部只留主操作。
+            StatusMoreMenuButton(
+              onClear: _clear,
+              actions: [
+                MenuAction(
+                  value: 'regenerate',
+                  label: '重新生成',
+                  icon: Icons.auto_awesome,
+                  // 运行中保留入口但置灰。
+                  enabled: !running,
+                ),
+              ],
+              onSelected: (action) {
+                if (action != 'regenerate') return;
+                ref.read(chatControllerProvider.notifier).regenerateMemory();
+              },
+            ),
           ],
         ],
       ),
@@ -617,23 +625,31 @@ class _StatusImageGuideWorkspaceState
         description: '后台生图每轮携带的角色外貌与画风 tag;保存后立即生效。',
         actions: [
           if (!_editing && guide != null) ...[
-            StatusSecondaryAction(
-              buttonKey: const ValueKey('image_guide_regenerate_button'),
-              icon: Icons.auto_awesome,
-              label: '重新生成',
-              onPressed: running
-                  ? null
-                  : () => ref
-                        .read(chatControllerProvider.notifier)
-                        .regenerateImageGuide(),
-            ),
             StatusPrimaryAction(
               buttonKey: const ValueKey('image_guide_edit_button'),
               icon: Icons.edit_outlined,
               label: '编辑',
               onPressed: () => _beginEdit(guide.content),
             ),
-            StatusClearMenuButton(onClear: _clear),
+            // AI 主动轮与清空统一收进三点菜单:宽屏头部只留主操作。
+            StatusMoreMenuButton(
+              onClear: _clear,
+              actions: [
+                MenuAction(
+                  value: 'regenerate',
+                  label: '重新生成',
+                  icon: Icons.auto_awesome,
+                  // 运行中保留入口但置灰。
+                  enabled: !running,
+                ),
+              ],
+              onSelected: (action) {
+                if (action != 'regenerate') return;
+                ref
+                    .read(chatControllerProvider.notifier)
+                    .regenerateImageGuide();
+              },
+            ),
           ],
         ],
       ),

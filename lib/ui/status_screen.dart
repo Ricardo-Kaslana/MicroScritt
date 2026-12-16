@@ -636,6 +636,15 @@ class StatusMobileScreen extends ConsumerWidget {
                             icon: Icons.add,
                           ),
                           if (rows.isNotEmpty)
+                            MenuAction(
+                              value: 'maintain',
+                              label: 'AI 整理变量',
+                              icon: Icons.auto_awesome,
+                              // 运行中保留入口但置灰:与记忆/生图指导的
+                              // 「重新生成」同一语义。
+                              enabled: !running,
+                            ),
+                          if (rows.isNotEmpty)
                             const MenuAction(
                               value: 'clear',
                               label: '清空',
@@ -646,6 +655,12 @@ class StatusMobileScreen extends ConsumerWidget {
                         onSelected: (action) {
                           if (action == 'add') {
                             _addVariable(context, ref, rows);
+                          } else if (action == 'maintain') {
+                            // 主动轮自带状态文案与视图失效,UI 侧不 await、
+                            // 不刷新上下文(变量不进主写组装)。
+                            ref
+                                .read(chatControllerProvider.notifier)
+                                .maintainVariables();
                           } else if (action == 'clear') {
                             _clearVariables(context, ref);
                           }
@@ -798,12 +813,10 @@ class StatusMobileScreen extends ConsumerWidget {
         MemoryProposalCard(
           proposal: chatState.memoryProposal!,
           enabled: !running,
-          onAccept: () => ref
-              .read(chatControllerProvider.notifier)
-              .acceptMemoryProposal(),
-          onDismiss: () => ref
-              .read(chatControllerProvider.notifier)
-              .dismissMemoryProposal(),
+          onAccept: () =>
+              ref.read(chatControllerProvider.notifier).acceptMemoryProposal(),
+          onDismiss: () =>
+              ref.read(chatControllerProvider.notifier).dismissMemoryProposal(),
         ),
         const SizedBox(height: 8),
       ],

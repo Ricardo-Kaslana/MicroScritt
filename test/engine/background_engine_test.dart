@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:microscritt/backend/llm_backend.dart';
 import 'package:microscritt/engine/background_engine.dart';
+import 'package:microscritt/engine/background_prompt.dart';
 import 'package:microscritt/models/app_settings.dart';
 import 'package:microscritt/models/character_card.dart';
 import 'package:microscritt/models/chat_message.dart';
@@ -52,15 +53,21 @@ class _RecordingBackend implements LlmBackend {
 void main() {
   /// 便利:断言一轮结果成功并取出 [BackgroundResult]。
   BackgroundResult ok(BackgroundRunResult outcome) {
-    expect(outcome, isA<BackgroundRunSuccess>(), reason: 'expected a successful turn');
+    expect(
+      outcome,
+      isA<BackgroundRunSuccess>(),
+      reason: 'expected a successful turn',
+    );
     return (outcome as BackgroundRunSuccess).result;
   }
 
   // 特征化守护(P2):钉死 legacy 提示词的完整字节,守护共享段抽取
   // (background_prompt.dart)重构 —— 抽取必须逐字节不变。契约文本有意变更时
   // 才更新金样;片段断言(下方各测试)不足以发现拼接顺序/空行/截断后缀漂移。
-  test('characterization: legacy prompt bytes pinned (stable/variable/combined)', () async {
-    const stableGolden = r'''
+  test(
+    'characterization: legacy prompt bytes pinned (stable/variable/combined)',
+    () async {
+      const stableGolden = r'''
 <background_task>Background maintenance contract: the output format and rules for this run.
 You are the background state-maintenance agent for a roleplay session. After each assistant reply you inspect the latest conversation and emit ONE machine-readable JSON object of state changes. You are not a chat participant: never write prose, never reply to the user, never explain.
 
@@ -112,7 +119,7 @@ They met at the river tavern.</memory>
 
 <worldbook_background>User-selected worldbook lore for this session (read-only reference).
 The tavern sits by the river.</worldbook_background>''';
-    const variableGolden = r'''
+      const variableGolden = r'''
 <recent_conversation>The most recent conversation turns — read-only context for variables; the source of truth for the current image scene.
 user: I enter the tavern
 assistant: The door creaks open</recent_conversation>
@@ -139,65 +146,114 @@ Image descriptions produced by the previous maintenance (reference only — the 
 1. wide shot of the street
 2. close-up of her face
 Use them as the baseline to revise rather than text to copy; keep the established scene facts and image_guide constraints.</rerun_instruction>''';
-    final backend = _RecordingBackend('{"variables":{},"imagePrompts":["a","b"]}');
-    await BackgroundEngine(backend).run(
-      model: 'm',
-      variables: const {'hp': '10', 'location': 'tavern'},
-      history: const [
-        Message(sessionId: 1, role: 'user', content: 'I enter the tavern', seq: 4),
-        Message(sessionId: 1, role: 'assistant', content: 'The door creaks open', seq: 5),
-      ],
-      variableHistory: const [
-        Message(sessionId: 1, role: 'user', content: 'I order ale', seq: 6),
-        Message(sessionId: 1, role: 'assistant', content: 'The barkeep nods', seq: 7),
-      ],
-      features: const BackgroundFeatures(variables: true, image: true),
-      imageCount: 2,
-      imageGuide: '1girl, silver hair',
-      memory: 'They met at the river tavern.',
-      character: const CharacterCard(
-        name: 'Alice',
-        description: 'silver-haired knight',
-        personality: 'calm',
-        scenario: 'tavern at dusk',
-      ),
-      worldbook: const [
-        WorldbookEntry(characterId: 1, background: true, content: 'The tavern sits by the river.'),
-        WorldbookEntry(characterId: 1, keys: ['sword'], content: 'Swords are forbidden.'),
-      ],
-      deletableVariables: const {'hp'},
-      readonlyVariables: const {'location'},
-      rerunContext: const RerunContext(
-        direction: 'make the night stormier',
-        previousImagePrompts: ['wide shot of the street', 'close-up of her face'],
-      ),
-    );
-    final req = backend.lastRequest!;
-    expect(req.stableSystemPart, stableGolden);
-    expect(req.variableSystemPart, variableGolden);
-    expect(req.systemPrompt, '$stableGolden\n\n$variableGolden');
-  });
+      final backend = _RecordingBackend(
+        '{"variables":{},"imagePrompts":["a","b"]}',
+      );
+      await BackgroundEngine(backend).run(
+        model: 'm',
+        variables: const {'hp': '10', 'location': 'tavern'},
+        history: const [
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: 'I enter the tavern',
+            seq: 4,
+          ),
+          Message(
+            sessionId: 1,
+            role: 'assistant',
+            content: 'The door creaks open',
+            seq: 5,
+          ),
+        ],
+        variableHistory: const [
+          Message(sessionId: 1, role: 'user', content: 'I order ale', seq: 6),
+          Message(
+            sessionId: 1,
+            role: 'assistant',
+            content: 'The barkeep nods',
+            seq: 7,
+          ),
+        ],
+        features: const BackgroundFeatures(variables: true, image: true),
+        imageCount: 2,
+        imageGuide: '1girl, silver hair',
+        memory: 'They met at the river tavern.',
+        character: const CharacterCard(
+          name: 'Alice',
+          description: 'silver-haired knight',
+          personality: 'calm',
+          scenario: 'tavern at dusk',
+        ),
+        worldbook: const [
+          WorldbookEntry(
+            characterId: 1,
+            background: true,
+            content: 'The tavern sits by the river.',
+          ),
+          WorldbookEntry(
+            characterId: 1,
+            keys: ['sword'],
+            content: 'Swords are forbidden.',
+          ),
+        ],
+        deletableVariables: const {'hp'},
+        readonlyVariables: const {'location'},
+        rerunContext: const RerunContext(
+          direction: 'make the night stormier',
+          previousImagePrompts: [
+            'wide shot of the street',
+            'close-up of her face',
+          ],
+        ),
+      );
+      final req = backend.lastRequest!;
+      expect(req.stableSystemPart, stableGolden);
+      expect(req.variableSystemPart, variableGolden);
+      expect(req.systemPrompt, '$stableGolden\n\n$variableGolden');
+    },
+  );
 
-  test('parses variables; memory is dropped on fast-state turns; retired keys ignored', () async {
-    final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":["combat"],"variables":{"hp":"8"},"memory":"Met a dragon"}'),
-    );
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {'hp': '10'},
-      history: const [Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0)],
-    ));
+  test(
+    'parses variables; memory is dropped on fast-state turns; retired keys ignored',
+    () async {
+      final engine = BackgroundEngine(
+        _JsonBackend(
+          '{"activeSkills":["combat"],"variables":{"hp":"8"},"memory":"Met a dragon"}',
+        ),
+      );
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {'hp': '10'},
+          history: const [
+            Message(
+              sessionId: 1,
+              role: 'user',
+              content: 'I draw my sword',
+              seq: 0,
+            ),
+          ],
+        ),
+      );
 
-    // v37 起技能是全局目录:LLM 仍可能回传 activeSkills 键,直接忽略。
-    expect(result.variableUpdates, {'hp': '8'});
-    // 记忆不经后台逐轮维护:快状态轮即便 LLM 回传 memory 也一律清空
-    // (记忆只经 runMemoryInit/runMemoryRegenerate 主动路径产出)。
-    expect(result.memoryUpdate, isNull);
-  });
+      // v37 起技能是全局目录:LLM 仍可能回传 activeSkills 键,直接忽略。
+      expect(result.variableUpdates, {'hp': '8'});
+      // 记忆不经后台逐轮维护:快状态轮即便 LLM 回传 memory 也一律清空
+      // (记忆只经 runMemoryInit/runMemoryRegenerate 主动路径产出)。
+      expect(result.memoryUpdate, isNull);
+    },
+  );
 
   test('tolerates markdown-wrapped JSON', () async {
-    final engine = BackgroundEngine(_JsonBackend('```json\n{"activeSkills":[],"variables":{},"memory":null}\n```'));
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final engine = BackgroundEngine(
+      _JsonBackend(
+        '```json\n{"activeSkills":[],"variables":{},"memory":null}\n```',
+      ),
+    );
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.memoryUpdate, isNull);
   });
 
@@ -218,7 +274,8 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       'list value': '{"variables":{"hp":[8]}}',
       'non-finite number': '{"variables":{"hp":1e400}}',
       'negative non-finite number': '{"variables":{"hp":-1e400}}',
-      'mixed valid and invalid values': '{"variables":{"hp":"8","mp":null},"imagePrompt":"a cave"}',
+      'mixed valid and invalid values':
+          '{"variables":{"hp":"8","mp":null},"imagePrompt":"a cave"}',
       'invalid value before valid value': '{"variables":{"mp":[],"hp":"8"}}',
       'valid value and blank key': '{"variables":{"hp":"8"," ":"4"}}',
       'truncated nested object': '{"variables":{"hp":"8"',
@@ -228,9 +285,11 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       'truncated boolean value': '{"variables":{"hp":tru',
       'truncated second value': '{"variables":{"hp":"8","mp":',
       'truncated second key': '{"variables":{"hp":"8","mp',
-      'truncated image after valid variables': '{"variables":{"hp":"8"},"imagePrompt":"a ca',
+      'truncated image after valid variables':
+          '{"variables":{"hp":"8"},"imagePrompt":"a ca',
       'truncated removals': '{"variables":{},"removeVariables":["hp"',
-      'unclosed parent around complete result': 'Result: {"result":{"variables":{"hp":"8"}}',
+      'unclosed parent around complete result':
+          'Result: {"result":{"variables":{"hp":"8"}}',
       'nested result is not the root': '{"result":{"variables":{"hp":"8"}}}',
       'outer array': '[{"variables":{"hp":"8"}}]',
       'wrapped outer array': 'Result: ```json\n[{"variables":{"hp":"8"}}]\n```',
@@ -245,190 +304,328 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         final backend = _ScriptedBackend([
           [TextDelta(entry.value), const DoneEvent()],
         ]);
-        final outcome = await BackgroundEngine(backend).run(
-          model: 'm',
-          variables: const {'hp': '10'},
-          history: const [],
-        );
+        final outcome = await BackgroundEngine(
+          backend,
+        ).run(model: 'm', variables: const {'hp': '10'}, history: const []);
         expect(outcome, isA<BackgroundRunFailure>());
-        expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.parseFailure);
+        expect(
+          (outcome as BackgroundRunFailure).reason,
+          BackgroundFailureReason.parseFailure,
+        );
         expect(backend.calls, 3);
       });
     }
 
-    test('empty object is an explicit no-change success on the first attempt', () async {
-      final backend = _ScriptedBackend([
-        [const TextDelta('{"variables":{}}'), const DoneEvent()],
-      ]);
-      final result = ok(await BackgroundEngine(backend).run(
-        model: 'm', variables: const {'hp': '10'}, history: const [],
-      ));
-      expect(result.variableUpdates, isEmpty);
-      expect(backend.calls, 1);
-    });
+    test(
+      'empty object is an explicit no-change success on the first attempt',
+      () async {
+        final backend = _ScriptedBackend([
+          [const TextDelta('{"variables":{}}'), const DoneEvent()],
+        ]);
+        final result = ok(
+          await BackgroundEngine(
+            backend,
+          ).run(model: 'm', variables: const {'hp': '10'}, history: const []),
+        );
+        expect(result.variableUpdates, isEmpty);
+        expect(backend.calls, 1);
+      },
+    );
 
-    test('keeps strings and original keys while converting finite numbers and booleans', () async {
-      const updates = {' hp ': '8', 'mp': 2.5, 'alive': true, 'hidden': false, 'empty': '', 'note': 'null'};
-      final result = ok(await BackgroundEngine(_JsonBackend(jsonEncode({'variables': updates}))).run(
-        model: 'm', variables: const {}, history: const [],
-      ));
-      expect(result.variableUpdates, {
-        ' hp ': '8', 'mp': '2.5', 'alive': 'true', 'hidden': 'false', 'empty': '', 'note': 'null',
-      });
-      final numeric = ok(await BackgroundEngine(_JsonBackend('{"variables":{"hp":8,"debt":-2,"zero":0}}')).run(
-        model: 'm', variables: const {}, history: const [],
-      ));
-      expect(numeric.variableUpdates, {'hp': '8', 'debt': '-2', 'zero': '0'});
-    });
+    test(
+      'keeps strings and original keys while converting finite numbers and booleans',
+      () async {
+        const updates = {
+          ' hp ': '8',
+          'mp': 2.5,
+          'alive': true,
+          'hidden': false,
+          'empty': '',
+          'note': 'null',
+        };
+        final result = ok(
+          await BackgroundEngine(
+            _JsonBackend(jsonEncode({'variables': updates})),
+          ).run(model: 'm', variables: const {}, history: const []),
+        );
+        expect(result.variableUpdates, {
+          ' hp ': '8',
+          'mp': '2.5',
+          'alive': 'true',
+          'hidden': 'false',
+          'empty': '',
+          'note': 'null',
+        });
+        final numeric = ok(
+          await BackgroundEngine(
+            _JsonBackend('{"variables":{"hp":8,"debt":-2,"zero":0}}'),
+          ).run(model: 'm', variables: const {}, history: const []),
+        );
+        expect(numeric.variableUpdates, {'hp': '8', 'debt': '-2', 'zero': '0'});
+      },
+    );
 
-    test('ignores malformed image fields without discarding valid variables', () async {
-      final backend = _ScriptedBackend([
-        [const TextDelta('{"variables":{"hp":"8"},"imagePrompt":{},"imagePrompts":"bad"}'), const DoneEvent()],
-      ]);
-      final result = ok(await BackgroundEngine(backend).run(model: 'm', variables: const {}, history: const []));
-      expect(result.variableUpdates, {'hp': '8'});
-      expect(result.imagePrompt, isNull);
-      expect(result.imagePrompts, isNull);
-      expect(backend.calls, 1);
-    });
+    test(
+      'ignores malformed image fields without discarding valid variables',
+      () async {
+        final backend = _ScriptedBackend([
+          [
+            const TextDelta(
+              '{"variables":{"hp":"8"},"imagePrompt":{},"imagePrompts":"bad"}',
+            ),
+            const DoneEvent(),
+          ],
+        ]);
+        final result = ok(
+          await BackgroundEngine(
+            backend,
+          ).run(model: 'm', variables: const {}, history: const []),
+        );
+        expect(result.variableUpdates, {'hp': '8'});
+        expect(result.imagePrompt, isNull);
+        expect(result.imagePrompts, isNull);
+        expect(backend.calls, 1);
+      },
+    );
 
-    test('strips thinking, fences and surrounding prose without changing string values', () async {
-      const value = 'a "quoted" } [ value \\ end';
-      final response = '<think>{"variables":{"hp":"stale"}}</think>\nResult:\n```json\n'
-          '${jsonEncode({'variables': {'note': value}})}\n```\nDone }';
-      final result = ok(await BackgroundEngine(_JsonBackend(response)).run(
-        model: 'm', variables: const {}, history: const [],
-      ));
-      expect(result.variableUpdates, {'note': value});
-    });
+    test(
+      'strips thinking, fences and surrounding prose without changing string values',
+      () async {
+        const value = 'a "quoted" } [ value \\ end';
+        final response =
+            '<think>{"variables":{"hp":"stale"}}</think>\nResult:\n```json\n'
+            '${jsonEncode({
+              'variables': {'note': value},
+            })}\n```\nDone }';
+        final result = ok(
+          await BackgroundEngine(
+            _JsonBackend(response),
+          ).run(model: 'm', variables: const {}, history: const []),
+        );
+        expect(result.variableUpdates, {'note': value});
+      },
+    );
 
-    test('validates every retry and accepts only the third complete batch', () async {
-      final backend = _ScriptedBackend([
-        [const TextDelta('{"variables":"bad"}'), const DoneEvent()],
-        [const TextDelta('{"variables":{"hp":"8"'), const DoneEvent()],
-        [const TextDelta('{"variables":{"hp":7}}'), const DoneEvent()],
-      ]);
-      final result = ok(await BackgroundEngine(backend).run(
-        model: 'm', variables: const {}, history: const [], maxTokens: 512,
-      ));
-      expect(result.variableUpdates, {'hp': '7'});
-      expect(backend.calls, 3);
-      // 输出上限与主写一致:模型配置的上限在每次尝试中原样透传。
-      expect(backend.requests.map((r) => r.maxTokens), [512, 512, 512]);
-    });
+    test(
+      'validates every retry and accepts only the third complete batch',
+      () async {
+        final backend = _ScriptedBackend([
+          [const TextDelta('{"variables":"bad"}'), const DoneEvent()],
+          [const TextDelta('{"variables":{"hp":"8"'), const DoneEvent()],
+          [const TextDelta('{"variables":{"hp":7}}'), const DoneEvent()],
+        ]);
+        final result = ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [],
+            maxTokens: 512,
+          ),
+        );
+        expect(result.variableUpdates, {'hp': '7'});
+        expect(backend.calls, 3);
+        // 输出上限与主写一致:模型配置的上限在每次尝试中原样透传。
+        expect(backend.requests.map((r) => r.maxTokens), [512, 512, 512]);
+      },
+    );
 
-    test('stops retrying when the second attempt explicitly reports no changes', () async {
-      final backend = _ScriptedBackend([
-        [const TextDelta('{"variables":{"hp":"8","mp":null}}'), const DoneEvent()],
-        [const TextDelta('{"variables":{}}'), const DoneEvent()],
-        [const TextDelta('{"variables":{"hp":"7"}}'), const DoneEvent()],
-      ]);
-      final result = ok(await BackgroundEngine(backend).run(model: 'm', variables: const {}, history: const []));
-      expect(result.variableUpdates, isEmpty);
-      expect(backend.calls, 2);
-    });
+    test(
+      'stops retrying when the second attempt explicitly reports no changes',
+      () async {
+        final backend = _ScriptedBackend([
+          [
+            const TextDelta('{"variables":{"hp":"8","mp":null}}'),
+            const DoneEvent(),
+          ],
+          [const TextDelta('{"variables":{}}'), const DoneEvent()],
+          [const TextDelta('{"variables":{"hp":"7"}}'), const DoneEvent()],
+        ]);
+        final result = ok(
+          await BackgroundEngine(
+            backend,
+          ).run(model: 'm', variables: const {}, history: const []),
+        );
+        expect(result.variableUpdates, isEmpty);
+        expect(backend.calls, 2);
+      },
+    );
 
     test('image-only turns ignore missing or invalid variables', () async {
-      for (final response in ['{"imagePrompt":"a cave"}', '{"variables":{"hp":null},"imagePrompt":"a cave"}']) {
+      for (final response in [
+        '{"imagePrompt":"a cave"}',
+        '{"variables":{"hp":null},"imagePrompt":"a cave"}',
+      ]) {
         final backend = _ScriptedBackend([
           [TextDelta(response), const DoneEvent()],
         ]);
-        final result = ok(await BackgroundEngine(backend).run(
-          model: 'm',
-          variables: const {},
-          history: const [],
-          features: const BackgroundFeatures(variables: false, image: true),
-        ));
+        final result = ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [],
+            features: const BackgroundFeatures(variables: false, image: true),
+          ),
+        );
         expect(result.variableUpdates, isEmpty);
         expect(result.imagePrompt, 'a cave');
         expect(backend.calls, 1);
       }
     });
 
-    test('active memory and guide turns retain repair despite invalid variables', () async {
-      final engine = BackgroundEngine(_JsonBackend(
-        '{"variables":"bad","memory":"line one\nline two","imageGuide":"fixed appearance',
-      ));
-      const card = CharacterCard(name: 'Alice');
-      expect(ok(await engine.runMemoryInit(model: 'm', character: card)).memoryUpdate, 'line one\nline two');
-      expect(ok(await engine.runMemoryRegenerate(model: 'm', character: card, history: const [])).memoryUpdate,
-          'line one\nline two');
-      expect(ok(await engine.runImageGuideInit(model: 'm', character: card)).imageGuide, 'fixed appearance');
-    });
+    test(
+      'active memory and guide turns retain repair despite invalid variables',
+      () async {
+        final engine = BackgroundEngine(
+          _JsonBackend(
+            '{"variables":"bad","memory":"line one\nline two","imageGuide":"fixed appearance',
+          ),
+        );
+        const card = CharacterCard(name: 'Alice');
+        expect(
+          ok(
+            await engine.runMemoryInit(model: 'm', character: card),
+          ).memoryUpdate,
+          'line one\nline two',
+        );
+        expect(
+          ok(
+            await engine.runMemoryRegenerate(
+              model: 'm',
+              character: card,
+              history: const [],
+            ),
+          ).memoryUpdate,
+          'line one\nline two',
+        );
+        expect(
+          ok(
+            await engine.runImageGuideInit(model: 'm', character: card),
+          ).imageGuide,
+          'fixed appearance',
+        );
+      },
+    );
   });
 
   test('fails with parseFailure on malformed JSON', () async {
     final engine = BackgroundEngine(_JsonBackend('this is not json'));
-    final outcome = await engine.run(model: 'm', variables: const {}, history: const []);
+    final outcome = await engine.run(
+      model: 'm',
+      variables: const {},
+      history: const [],
+    );
     expect(outcome, isA<BackgroundRunFailure>());
-    expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.parseFailure);
+    expect(
+      (outcome as BackgroundRunFailure).reason,
+      BackgroundFailureReason.parseFailure,
+    );
   });
 
-  test('fails with backendError when the backend emits an error event', () async {
-    final engine = BackgroundEngine(_ErrorBackend());
-    final outcome = await engine.run(model: 'm', variables: const {}, history: const []);
-    expect(outcome, isA<BackgroundRunFailure>());
-    expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.backendError);
-  });
+  test(
+    'fails with backendError when the backend emits an error event',
+    () async {
+      final engine = BackgroundEngine(_ErrorBackend());
+      final outcome = await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+      );
+      expect(outcome, isA<BackgroundRunFailure>());
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.backendError,
+      );
+    },
+  );
 
   test('parses imagePrompt from JSON', () async {
     final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a sword in a cave"}'),
+      _JsonBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a sword in a cave"}',
+      ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.imagePrompt, 'a sword in a cave');
   });
 
   test('treats a literal "null" imagePrompt string as absent', () async {
     final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"null"}'),
+      _JsonBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"null"}',
+      ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.imagePrompt, isNull);
   });
 
-  test('imageCount>1 demands N distinct scene descriptions via imagePrompts', () async {
-    final backend = _RecordingBackend(
-      '{"activeSkills":[],"variables":{},"memory":null,'
-      '"imagePrompts":["wide shot of the cave","close-up of the sword","hero seen from behind"]}',
-    );
-    final engine = BackgroundEngine(backend);
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'I enter the cave', seq: 0)],
-      features: const BackgroundFeatures(variables: false, image: true),
-      imageCount: 3,
-    ));
+  test(
+    'imageCount>1 demands N distinct scene descriptions via imagePrompts',
+    () async {
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,'
+        '"imagePrompts":["wide shot of the cave","close-up of the sword","hero seen from behind"]}',
+      );
+      final engine = BackgroundEngine(backend);
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {},
+          history: const [
+            Message(
+              sessionId: 1,
+              role: 'user',
+              content: 'I enter the cave',
+              seq: 0,
+            ),
+          ],
+          features: const BackgroundFeatures(variables: false, image: true),
+          imageCount: 3,
+        ),
+      );
 
-    // 解析:三个描述按序保留。
-    expect(result.imagePrompts, hasLength(3));
-    expect(result.imagePrompts!.first, 'wide shot of the cave');
-    expect(result.imagePrompts!.last, 'hero seen from behind');
-    // 提示:JSON 形状换成数组,并明确要求「N 个不同描述」(不是复制同一描述)。
-    final prompt = backend.lastRequest!.systemPrompt;
-    expect(prompt, contains('"imagePrompts": ["<scene description 1>"'));
-    expect(prompt, contains('DIFFERENT'));
-    expect(prompt, contains('3 images'));
-  });
+      // 解析:三个描述按序保留。
+      expect(result.imagePrompts, hasLength(3));
+      expect(result.imagePrompts!.first, 'wide shot of the cave');
+      expect(result.imagePrompts!.last, 'hero seen from behind');
+      // 提示:JSON 形状换成数组,并明确要求「N 个不同描述」(不是复制同一描述)。
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains('"imagePrompts": ["<scene description 1>"'));
+      expect(prompt, contains('DIFFERENT'));
+      expect(prompt, contains('3 images'));
+    },
+  );
 
-  test('imageCount>1 with image disabled still drops imagePrompts (double insurance)', () async {
-    final backend = _RecordingBackend(
-      '{"activeSkills":[],"variables":{},"memory":null,"imagePrompts":["a","b"],"imagePrompt":"c"}',
-    );
-    final engine = BackgroundEngine(backend);
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
-      features: const BackgroundFeatures(variables: false, image: false),
-      imageCount: 2,
-    ));
-    expect(result.imagePrompts, isNull);
-    expect(result.imagePrompt, isNull);
-    // 提示里也没有 image 字段。
-    expect(backend.lastRequest!.systemPrompt, isNot(contains('imagePrompts')));
-  });
+  test(
+    'imageCount>1 with image disabled still drops imagePrompts (double insurance)',
+    () async {
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompts":["a","b"],"imagePrompt":"c"}',
+      );
+      final engine = BackgroundEngine(backend);
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {},
+          history: const [
+            Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+          ],
+          features: const BackgroundFeatures(variables: false, image: false),
+          imageCount: 2,
+        ),
+      );
+      expect(result.imagePrompts, isNull);
+      expect(result.imagePrompt, isNull);
+      // 提示里也没有 image 字段。
+      expect(
+        backend.lastRequest!.systemPrompt,
+        isNot(contains('imagePrompts')),
+      );
+    },
+  );
 
   test('imagePrompts keeps only non-empty string entries (C2)', () async {
     final engine = BackgroundEngine(
@@ -436,15 +633,21 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         '{"activeSkills":[],"variables":{},"memory":null,"imagePrompts":["a", 42, "", "  ", "null", "b"]}',
       ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.imagePrompts, ['a', 'b']);
   });
 
   test('malformed imagePrompts falls back to the single imagePrompt', () async {
     final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompts":"oops","imagePrompt":"a cave"}'),
+      _JsonBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompts":"oops","imagePrompt":"a cave"}',
+      ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.imagePrompts, isNull);
     expect(result.imagePrompt, 'a cave');
   });
@@ -453,10 +656,16 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     final engine = BackgroundEngine(
       _JsonBackend(
         '{"activeSkills":[],"variables":{},"memory":null}',
-        usage: const TokenUsage(inputTokens: 120, outputTokens: 15, cachedInputTokens: 80),
+        usage: const TokenUsage(
+          inputTokens: 120,
+          outputTokens: 15,
+          cachedInputTokens: 80,
+        ),
       ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.usage.inputTokens, 120);
     expect(result.usage.outputTokens, 15);
     expect(result.usage.cachedInputTokens, 80);
@@ -464,8 +673,12 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
   });
 
   test('defaults usage to zero when the backend emits none', () async {
-    final engine = BackgroundEngine(_JsonBackend('{"activeSkills":[],"variables":{},"memory":null}'));
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final engine = BackgroundEngine(
+      _JsonBackend('{"activeSkills":[],"variables":{},"memory":null}'),
+    );
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.usage.inputTokens, 0);
     expect(result.usage.outputTokens, 0);
   });
@@ -473,210 +686,415 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
   group('variable delta prompt', () {
     String body(String prompt, String tag) {
       final start = prompt.indexOf('<$tag>');
-      return prompt.substring(prompt.indexOf('\n', start) + 1, prompt.indexOf('</$tag>', start));
+      return prompt.substring(
+        prompt.indexOf('\n', start) + 1,
+        prompt.indexOf('</$tag>', start),
+      );
     }
 
-    test('separates variable delta from image context and encodes current variables as JSON', () async {
-      final backend = _RecordingBackend('{"variables":{}}');
-      const variables = {' hp\n"quoted" ': '10\nmp = 99'};
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: variables,
-        history: const [Message(sessionId: 1, role: 'assistant', content: 'Current scene at the tavern', seq: 5)],
-        variableHistory: const [
-          Message(sessionId: 1, role: 'user', content: 'Earlier unprocessed damage', seq: 2),
-          Message(sessionId: 1, role: 'assistant', content: 'You lost two hit points', seq: 3),
-        ],
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(body(prompt, 'recent_conversation'), 'assistant: Current scene at the tavern');
-      expect(body(prompt, 'variable_delta'), 'user: Earlier unprocessed damage\nassistant: You lost two hit points');
-      expect(jsonDecode(body(prompt, 'variables')), variables);
-      expect(prompt, contains("variable_delta holds this run's unprocessed turns and is the ONLY source of variable changes"));
-      expect(prompt, contains('never replay old changes from recent_conversation'));
-      expect(prompt, contains('Preserve existing keys exactly, including whitespace'));
-      expect(prompt, contains('strings, finite numbers or booleans; never null, objects or arrays'));
-      final imageRules = prompt.split('# image').last.split('</background_task>').first;
-      expect(imageRules, contains('CURRENT scene from recent_conversation'));
-      expect(imageRules, isNot(contains('variable_delta')));
-    });
+    test(
+      'separates variable delta from image context and encodes current variables as JSON',
+      () async {
+        final backend = _RecordingBackend('{"variables":{}}');
+        const variables = {' hp\n"quoted" ': '10\nmp = 99'};
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: variables,
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'assistant',
+                content: 'Current scene at the tavern',
+                seq: 5,
+              ),
+            ],
+            variableHistory: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'Earlier unprocessed damage',
+                seq: 2,
+              ),
+              Message(
+                sessionId: 1,
+                role: 'assistant',
+                content: 'You lost two hit points',
+                seq: 3,
+              ),
+            ],
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(
+          body(prompt, 'recent_conversation'),
+          'assistant: Current scene at the tavern',
+        );
+        expect(
+          body(prompt, 'variable_delta'),
+          'user: Earlier unprocessed damage\nassistant: You lost two hit points',
+        );
+        expect(jsonDecode(body(prompt, 'variables')), variables);
+        expect(
+          prompt,
+          contains(
+            "variable_delta holds this run's unprocessed turns and is the ONLY source of variable changes",
+          ),
+        );
+        expect(
+          prompt,
+          contains('never replay old changes from recent_conversation'),
+        );
+        expect(
+          prompt,
+          contains('Preserve existing keys exactly, including whitespace'),
+        );
+        expect(
+          prompt,
+          contains(
+            'strings, finite numbers or booleans; never null, objects or arrays',
+          ),
+        );
+        final imageRules = prompt
+            .split('# image')
+            .last
+            .split('</background_task>')
+            .first;
+        expect(imageRules, contains('CURRENT scene from recent_conversation'));
+        expect(imageRules, isNot(contains('variable_delta')));
+      },
+    );
 
-    test('authorizes creating new variable keys without losing dedupe guardrails', () async {
-      final backend = _RecordingBackend('{"variables":{"location":"tavern"}}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {'hp': '10'},
-        history: const [Message(sessionId: 1, role: 'user', content: 'We enter the tavern', seq: 0)],
-        features: const BackgroundFeatures(variables: true, image: false),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(prompt, contains('durable state board'));
-      expect(prompt, contains('Not a per-scene summary'));
-      expect(prompt, contains('Create new keys when variable_delta establishes a durable fact'));
-      expect(prompt, contains('that no existing key covers'));
-      expect(prompt, contains('prefer updating an existing key over creating a near-duplicate'));
-      expect(prompt, contains('Do not track transient scene details'));
-      expect(prompt, contains('New keys are unrestricted.'));
-      expect(prompt, contains('a key you add that is not listed here creates a new variable'));
-      expect(prompt, contains('New keys are always allowed and are not restricted here'));
-    });
+    test(
+      'authorizes creating new variable keys without losing dedupe guardrails',
+      () async {
+        final backend = _RecordingBackend(
+          '{"variables":{"location":"tavern"}}',
+        );
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {'hp': '10'},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'We enter the tavern',
+                seq: 0,
+              ),
+            ],
+            features: const BackgroundFeatures(variables: true, image: false),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(prompt, contains('durable state board'));
+        expect(prompt, contains('Not a per-scene summary'));
+        expect(
+          prompt,
+          contains(
+            'Create new keys when variable_delta establishes a durable fact',
+          ),
+        );
+        expect(prompt, contains('that no existing key covers'));
+        expect(
+          prompt,
+          contains(
+            'prefer updating an existing key over creating a near-duplicate',
+          ),
+        );
+        expect(prompt, contains('Do not track transient scene details'));
+        expect(prompt, contains('New keys are unrestricted.'));
+        expect(
+          prompt,
+          contains(
+            'a key you add that is not listed here creates a new variable',
+          ),
+        );
+        expect(
+          prompt,
+          contains('New keys are always allowed and are not restricted here'),
+        );
+      },
+    );
 
-    test('omitted variableHistory falls back to history for variable-only turns', () async {
-      final backend = _RecordingBackend('{"variables":{}}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {},
-        history: const [Message(sessionId: 1, role: 'user', content: 'Lose two hit points', seq: 0)],
-        features: const BackgroundFeatures(variables: true, image: false),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(body(prompt, 'variable_delta'), 'user: Lose two hit points');
-      expect(body(prompt, 'variable_delta'), body(prompt, 'recent_conversation'));
-      expect(body(prompt, 'variables'), '{}');
-      expect(prompt, isNot(contains('# image')));
-    });
+    test(
+      'omitted variableHistory falls back to history for variable-only turns',
+      () async {
+        final backend = _RecordingBackend('{"variables":{}}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'Lose two hit points',
+                seq: 0,
+              ),
+            ],
+            features: const BackgroundFeatures(variables: true, image: false),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(body(prompt, 'variable_delta'), 'user: Lose two hit points');
+        expect(
+          body(prompt, 'variable_delta'),
+          body(prompt, 'recent_conversation'),
+        );
+        expect(body(prompt, 'variables'), '{}');
+        expect(prompt, isNot(contains('# image')));
+      },
+    );
 
-    test('explicitly empty variableHistory does not replay readonly history', () async {
-      final backend = _RecordingBackend('{"variables":{}}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {},
-        history: const [Message(sessionId: 1, role: 'user', content: 'Old damage already applied', seq: 0)],
-        variableHistory: const [],
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(body(prompt, 'variable_delta'), isEmpty);
-      expect(body(prompt, 'recent_conversation'), contains('Old damage already applied'));
-    });
+    test(
+      'explicitly empty variableHistory does not replay readonly history',
+      () async {
+        final backend = _RecordingBackend('{"variables":{}}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'Old damage already applied',
+                seq: 0,
+              ),
+            ],
+            variableHistory: const [],
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(body(prompt, 'variable_delta'), isEmpty);
+        expect(
+          body(prompt, 'recent_conversation'),
+          contains('Old damage already applied'),
+        );
+      },
+    );
 
-    test('disabled variables omit the delta and current variable blocks', () async {
-      final backend = _RecordingBackend('{"imagePrompt":"a cave"}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {'hp': '10'},
-        history: const [Message(sessionId: 1, role: 'assistant', content: 'Current cave scene', seq: 5)],
-        variableHistory: const [Message(sessionId: 1, role: 'user', content: 'Unprocessed old damage', seq: 0)],
-        features: const BackgroundFeatures(variables: false, image: true),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(prompt, isNot(contains('<variable_delta>')));
-      expect(prompt, isNot(contains('<variables>')));
-      expect(prompt, isNot(contains('<variable_access>')));
-      expect(prompt, isNot(contains('Unprocessed old damage')));
-      expect(body(prompt, 'recent_conversation'), 'assistant: Current cave scene');
-    });
+    test(
+      'disabled variables omit the delta and current variable blocks',
+      () async {
+        final backend = _RecordingBackend('{"imagePrompt":"a cave"}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {'hp': '10'},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'assistant',
+                content: 'Current cave scene',
+                seq: 5,
+              ),
+            ],
+            variableHistory: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'Unprocessed old damage',
+                seq: 0,
+              ),
+            ],
+            features: const BackgroundFeatures(variables: false, image: true),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(prompt, isNot(contains('<variable_delta>')));
+        expect(prompt, isNot(contains('<variables>')));
+        expect(prompt, isNot(contains('<variable_access>')));
+        expect(prompt, isNot(contains('Unprocessed old damage')));
+        expect(
+          body(prompt, 'recent_conversation'),
+          'assistant: Current cave scene',
+        );
+      },
+    );
 
     test('carries the removal contract and sorted access lists', () async {
-      final backend = _RecordingBackend('{"variables":{},"removeVariables":[]}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {'a': '1', 'b': '2', 'c': '3'},
-        history: const [Message(sessionId: 1, role: 'user', content: 'We leave the cave', seq: 0)],
-        features: const BackgroundFeatures(variables: true, image: false),
-        deletableVariables: const {'c', 'a'},
-        readonlyVariables: const {'b'},
-      ));
+      final backend = _RecordingBackend(
+        '{"variables":{},"removeVariables":[]}',
+      );
+      ok(
+        await BackgroundEngine(backend).run(
+          model: 'm',
+          variables: const {'a': '1', 'b': '2', 'c': '3'},
+          history: const [
+            Message(
+              sessionId: 1,
+              role: 'user',
+              content: 'We leave the cave',
+              seq: 0,
+            ),
+          ],
+          features: const BackgroundFeatures(variables: true, image: false),
+          deletableVariables: const {'c', 'a'},
+          readonlyVariables: const {'b'},
+        ),
+      );
       final prompt = backend.lastRequest!.systemPrompt;
-      expect(body(prompt, 'variable_access'), jsonEncode({
-        'deletable': ['a', 'c'],
-        'readonly': ['b'],
-      }));
+      expect(
+        body(prompt, 'variable_access'),
+        jsonEncode({
+          'deletable': ['a', 'c'],
+          'readonly': ['b'],
+        }),
+      );
       expect(prompt, contains('"removeVariables"'));
       expect(prompt, contains('variable_access governs EXISTING keys'));
       expect(prompt, contains('At most 5 removals per run'));
-      expect(prompt, contains('Never delete because a key is absent from variable_delta'));
+      expect(
+        prompt,
+        contains('Never delete because a key is absent from variable_delta'),
+      );
     });
   });
 
   group('rerun prompt', () {
     test('marks rerun runs and keeps the section out of normal runs', () async {
       const history = [
-        Message(sessionId: 1, role: 'user', content: 'We enter the cave', seq: 0),
+        Message(
+          sessionId: 1,
+          role: 'user',
+          content: 'We enter the cave',
+          seq: 0,
+        ),
       ];
       final rerun = _RecordingBackend('{"variables":{}}');
-      ok(await BackgroundEngine(rerun).run(
-        model: 'm',
-        variables: const {},
-        history: history,
-        features: const BackgroundFeatures(variables: true, image: false),
-        rerunContext: const RerunContext(),
-      ));
+      ok(
+        await BackgroundEngine(rerun).run(
+          model: 'm',
+          variables: const {},
+          history: history,
+          features: const BackgroundFeatures(variables: true, image: false),
+          rerunContext: const RerunContext(),
+        ),
+      );
       final rerunPrompt = rerun.lastRequest!.systemPrompt;
       expect(rerunPrompt, contains('<rerun_instruction>'));
-      expect(rerunPrompt, contains('RERUN of the previous background maintenance'));
+      expect(
+        rerunPrompt,
+        contains('RERUN of the previous background maintenance'),
+      );
       // 无方向时不出现方向块,但重跑标识仍在。
-      expect(rerunPrompt, isNot(contains('The user requested this change in direction')));
+      expect(
+        rerunPrompt,
+        isNot(contains('The user requested this change in direction')),
+      );
 
       final normal = _RecordingBackend('{"variables":{}}');
-      ok(await BackgroundEngine(normal).run(
-        model: 'm',
-        variables: const {},
-        history: history,
-        features: const BackgroundFeatures(variables: true, image: false),
-      ));
-      expect(normal.lastRequest!.systemPrompt, isNot(contains('<rerun_instruction>')));
+      ok(
+        await BackgroundEngine(normal).run(
+          model: 'm',
+          variables: const {},
+          history: history,
+          features: const BackgroundFeatures(variables: true, image: false),
+        ),
+      );
+      expect(
+        normal.lastRequest!.systemPrompt,
+        isNot(contains('<rerun_instruction>')),
+      );
     });
 
-    test('carries the user direction and previous image descriptions', () async {
-      final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {},
-        history: const [
-          Message(sessionId: 1, role: 'user', content: 'We enter the cave', seq: 0),
-        ],
-        rerunContext: const RerunContext(
-          direction: 'make the night stormier',
-          previousImagePrompts: ['wide shot of the street', 'close-up of her face'],
-        ),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(prompt, contains('make the night stormier'));
-      expect(prompt, contains('1. wide shot of the street'));
-      expect(prompt, contains('2. close-up of her face'));
-      expect(prompt, contains('reference only'));
-    });
+    test(
+      'carries the user direction and previous image descriptions',
+      () async {
+        final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'We enter the cave',
+                seq: 0,
+              ),
+            ],
+            rerunContext: const RerunContext(
+              direction: 'make the night stormier',
+              previousImagePrompts: [
+                'wide shot of the street',
+                'close-up of her face',
+              ],
+            ),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(prompt, contains('make the night stormier'));
+        expect(prompt, contains('1. wide shot of the street'));
+        expect(prompt, contains('2. close-up of her face'));
+        expect(prompt, contains('reference only'));
+      },
+    );
 
-    test('omits previous image descriptions when the image feature is off', () async {
-      final backend = _RecordingBackend('{"variables":{}}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {},
-        history: const [
-          Message(sessionId: 1, role: 'user', content: 'We enter the cave', seq: 0),
-        ],
-        features: const BackgroundFeatures(variables: true, image: false),
-        rerunContext: const RerunContext(
-          direction: 'set the weather to stormy',
-          previousImagePrompts: ['wide shot of the street'],
-        ),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      // 方向仍作用于变量重跑;上一轮图片描述不注入。
-      expect(prompt, contains('set the weather to stormy'));
-      expect(prompt, isNot(contains('wide shot of the street')));
-    });
+    test(
+      'omits previous image descriptions when the image feature is off',
+      () async {
+        final backend = _RecordingBackend('{"variables":{}}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'We enter the cave',
+                seq: 0,
+              ),
+            ],
+            features: const BackgroundFeatures(variables: true, image: false),
+            rerunContext: const RerunContext(
+              direction: 'set the weather to stormy',
+              previousImagePrompts: ['wide shot of the street'],
+            ),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        // 方向仍作用于变量重跑;上一轮图片描述不注入。
+        expect(prompt, contains('set the weather to stormy'));
+        expect(prompt, isNot(contains('wide shot of the street')));
+      },
+    );
 
-    test('truncates overlong direction and previous image descriptions', () async {
-      final longDirection = 'D' * (BackgroundEngine.maxRerunDirectionChars + 20);
-      final longPrompt = 'P' * (BackgroundEngine.maxRerunPreviousImageChars + 20);
-      final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
-      ok(await BackgroundEngine(backend).run(
-        model: 'm',
-        variables: const {},
-        history: const [
-          Message(sessionId: 1, role: 'user', content: 'We enter the cave', seq: 0),
-        ],
-        rerunContext: RerunContext(
-          direction: longDirection,
-          previousImagePrompts: [longPrompt],
-        ),
-      ));
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(prompt, contains('超长已截断'));
-      expect(prompt, isNot(contains(longDirection)));
-      expect(prompt, isNot(contains(longPrompt)));
-    });
+    test(
+      'truncates overlong direction and previous image descriptions',
+      () async {
+        final longDirection =
+            'D' * (BackgroundEngine.maxRerunDirectionChars + 20);
+        final longPrompt =
+            'P' * (BackgroundEngine.maxRerunPreviousImageChars + 20);
+        final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
+        ok(
+          await BackgroundEngine(backend).run(
+            model: 'm',
+            variables: const {},
+            history: const [
+              Message(
+                sessionId: 1,
+                role: 'user',
+                content: 'We enter the cave',
+                seq: 0,
+              ),
+            ],
+            rerunContext: RerunContext(
+              direction: longDirection,
+              previousImagePrompts: [longPrompt],
+            ),
+          ),
+        );
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(prompt, contains('超长已截断'));
+        expect(prompt, isNot(contains(longDirection)));
+        expect(prompt, isNot(contains(longPrompt)));
+      },
+    );
   });
 
   group('single-image prompt revision', () {
@@ -818,83 +1236,116 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
   });
 
   group('variable removals', () {
-    test('parses explicit removals with exact keys and drops malformed entries', () async {
-      final engine = BackgroundEngine(_JsonBackend(
-        '{"variables":{},"removeVariables":["hp","hp","","  ","mp",7,null]}',
-      ));
-      final result = ok(await engine.run(
-        model: 'm',
-        variables: const {'hp': '1', 'mp': '2'},
-        history: const [],
-      ));
-      expect(result.variableRemovals, ['hp', 'mp']);
-    });
+    test(
+      'parses explicit removals with exact keys and drops malformed entries',
+      () async {
+        final engine = BackgroundEngine(
+          _JsonBackend(
+            '{"variables":{},"removeVariables":["hp","hp","","  ","mp",7,null]}',
+          ),
+        );
+        final result = ok(
+          await engine.run(
+            model: 'm',
+            variables: const {'hp': '1', 'mp': '2'},
+            history: const [],
+          ),
+        );
+        expect(result.variableRemovals, ['hp', 'mp']);
+      },
+    );
 
-    test('a non-list removeVariables is ignored without dropping valid updates', () async {
-      final engine = BackgroundEngine(_JsonBackend(
-        '{"variables":{"hp":"8"},"removeVariables":"hp"}',
-      ));
-      final result = ok(await engine.run(
-        model: 'm',
-        variables: const {'hp': '1'},
-        history: const [],
-      ));
-      expect(result.variableUpdates, {'hp': '8'});
-      expect(result.variableRemovals, isEmpty);
-    });
+    test(
+      'a non-list removeVariables is ignored without dropping valid updates',
+      () async {
+        final engine = BackgroundEngine(
+          _JsonBackend('{"variables":{"hp":"8"},"removeVariables":"hp"}'),
+        );
+        final result = ok(
+          await engine.run(
+            model: 'm',
+            variables: const {'hp': '1'},
+            history: const [],
+          ),
+        );
+        expect(result.variableUpdates, {'hp': '8'});
+        expect(result.variableRemovals, isEmpty);
+      },
+    );
 
-    test('image-only turns drop removals even when the model emits them', () async {
-      final engine = BackgroundEngine(_JsonBackend(
-        '{"variables":{},"removeVariables":["hp"],"imagePrompt":"a cave"}',
-      ));
-      final result = ok(await engine.run(
+    test(
+      'image-only turns drop removals even when the model emits them',
+      () async {
+        final engine = BackgroundEngine(
+          _JsonBackend(
+            '{"variables":{},"removeVariables":["hp"],"imagePrompt":"a cave"}',
+          ),
+        );
+        final result = ok(
+          await engine.run(
+            model: 'm',
+            variables: const {'hp': '1'},
+            history: const [
+              Message(sessionId: 1, role: 'user', content: 'a cave', seq: 0),
+            ],
+            features: const BackgroundFeatures(variables: false, image: true),
+          ),
+        );
+        expect(result.variableRemovals, isEmpty);
+        expect(result.imagePrompt, 'a cave');
+      },
+    );
+  });
+
+  test(
+    'memory enters the fast-state prompt only as an explicit read-only anchor',
+    () async {
+      // 记忆/角色卡/世界书以只读锚定段进快状态轮(仅 image 开启时),
+      // 让生图贴合剧情 —— 但不传就不注入,纯 variables 轮维持低成本。
+      final plain = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      await BackgroundEngine(plain).run(
         model: 'm',
-        variables: const {'hp': '1'},
-        history: const [Message(sessionId: 1, role: 'user', content: 'a cave', seq: 0)],
+        variables: const {},
+        history: const [],
+        imageGuide: 'guide placeholder',
+      );
+      expect(plain.lastRequest!.systemPrompt, isNot(contains('</memory>')));
+
+      // 传入记忆 + image 开启 → <memory> 锚定段(含内容)。
+      final withImage = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene"}',
+      );
+      await BackgroundEngine(withImage).run(
+        model: 'm',
+        variables: const {},
+        history: const [],
         features: const BackgroundFeatures(variables: false, image: true),
-      ));
-      expect(result.variableRemovals, isEmpty);
-      expect(result.imagePrompt, 'a cave');
-    });
-  });
+        memory: 'Alice waits at the tavern.',
+      );
+      final imagePrompt = withImage.lastRequest!.systemPrompt;
+      expect(imagePrompt, contains('<memory>'));
+      expect(imagePrompt, contains('Alice waits at the tavern.'));
+      expect(imagePrompt, contains('</memory>'));
 
-  test('memory enters the fast-state prompt only as an explicit read-only anchor', () async {
-    // 记忆/角色卡/世界书以只读锚定段进快状态轮(仅 image 开启时),
-    // 让生图贴合剧情 —— 但不传就不注入,纯 variables 轮维持低成本。
-    final plain = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    await BackgroundEngine(plain).run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      imageGuide: 'guide placeholder',
-    );
-    expect(plain.lastRequest!.systemPrompt, isNot(contains('</memory>')));
-
-    // 传入记忆 + image 开启 → <memory> 锚定段(含内容)。
-    final withImage = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene"}');
-    await BackgroundEngine(withImage).run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-      memory: 'Alice waits at the tavern.',
-    );
-    final imagePrompt = withImage.lastRequest!.systemPrompt;
-    expect(imagePrompt, contains('<memory>'));
-    expect(imagePrompt, contains('Alice waits at the tavern.'));
-    expect(imagePrompt, contains('</memory>'));
-
-    // 纯 variables 轮:即便传了记忆也不注入锚定段。
-    final variablesOnly = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    await BackgroundEngine(variablesOnly).run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: true, image: false),
-      memory: 'Alice waits at the tavern.',
-    );
-    expect(variablesOnly.lastRequest!.systemPrompt, isNot(contains('</memory>')));
-  });
+      // 纯 variables 轮:即便传了记忆也不注入锚定段。
+      final variablesOnly = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      await BackgroundEngine(variablesOnly).run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        features: const BackgroundFeatures(variables: true, image: false),
+        memory: 'Alice waits at the tavern.',
+      );
+      expect(
+        variablesOnly.lastRequest!.systemPrompt,
+        isNot(contains('</memory>')),
+      );
+    },
+  );
 
   group('结构化锚定段贴合剧情(ES 批;EU 批起世界书按选定而非常驻)', () {
     const card = CharacterCard(
@@ -903,21 +1354,45 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       personality: 'calm',
       scenario: 'tavern at dusk',
     );
-    const anchorEntry = WorldbookEntry(characterId: 1, background: true, content: 'The tavern sits by the river.');
-    const constantOnlyEntry = WorldbookEntry(characterId: 1, constant: true, content: 'Resident but not picked.');
-    const triggeredEntry = WorldbookEntry(characterId: 1, keys: ['sword'], content: 'Swords are forbidden.');
-    const disabledAnchor = WorldbookEntry(characterId: 1, background: true, enabled: false, content: 'Hidden lore.');
+    const anchorEntry = WorldbookEntry(
+      characterId: 1,
+      background: true,
+      content: 'The tavern sits by the river.',
+    );
+    const constantOnlyEntry = WorldbookEntry(
+      characterId: 1,
+      constant: true,
+      content: 'Resident but not picked.',
+    );
+    const triggeredEntry = WorldbookEntry(
+      characterId: 1,
+      keys: ['sword'],
+      content: 'Swords are forbidden.',
+    );
+    const disabledAnchor = WorldbookEntry(
+      characterId: 1,
+      background: true,
+      enabled: false,
+      content: 'Hidden lore.',
+    );
 
     test('image 轮注入角色卡/记忆/世界书锚定段(只收选定且启用的条目)', () async {
       final backend = _RecordingBackend('{"imagePrompt":"a scene"}');
       await BackgroundEngine(backend).run(
         model: 'm',
         variables: const {},
-        history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
+        history: const [
+          Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+        ],
         features: const BackgroundFeatures(variables: false, image: true),
         memory: 'They met at the river tavern.',
         character: card,
-        worldbook: const [triggeredEntry, anchorEntry, constantOnlyEntry, disabledAnchor],
+        worldbook: const [
+          triggeredEntry,
+          anchorEntry,
+          constantOnlyEntry,
+          disabledAnchor,
+        ],
       );
       final prompt = backend.lastRequest!.systemPrompt;
       expect(prompt, contains('<character>'));
@@ -933,12 +1408,19 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       expect(prompt, isNot(contains('Hidden lore.')));
       // 生图指令要求画面源自最近对话、锚定于记忆。
       expect(prompt, contains('<recent_conversation>'));
-      expect(prompt, contains('recent_conversation is read-only context and the ONLY source of truth'));
+      expect(
+        prompt,
+        contains(
+          'recent_conversation is read-only context and the ONLY source of truth',
+        ),
+      );
     });
 
     test('超长记忆/角色卡按各自上限截断,世界书完整注入', () async {
-      final longMemory = 'M' * (BackgroundEngine.maxBackgroundMemoryChars + 500);
-      final longDescription = 'D' * (BackgroundEngine.maxBackgroundCharacterChars + 500);
+      final longMemory =
+          'M' * (BackgroundEngine.maxBackgroundMemoryChars + 500);
+      final longDescription =
+          'D' * (BackgroundEngine.maxBackgroundCharacterChars + 500);
       final longWorldbook = WorldbookEntry(
         characterId: 1,
         background: true,
@@ -957,7 +1439,10 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       final prompt = backend.lastRequest!.systemPrompt;
       // 记忆与角色卡仍按各自上限截断;世界书不设上限,5000 字整段进入上下文。
       expect(prompt, contains('M' * BackgroundEngine.maxBackgroundMemoryChars));
-      expect(prompt, isNot(contains('M' * (BackgroundEngine.maxBackgroundMemoryChars + 1))));
+      expect(
+        prompt,
+        isNot(contains('M' * (BackgroundEngine.maxBackgroundMemoryChars + 1))),
+      );
       expect(prompt, contains('W' * 5000));
       expect(prompt, isNot(contains(longDescription)));
       expect(prompt, contains('超长已截断'));
@@ -975,8 +1460,18 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         history: const [],
         features: const BackgroundFeatures(variables: false, image: true),
         worldbook: [
-          WorldbookEntry(characterId: 1, background: true, position: 0, content: a),
-          WorldbookEntry(characterId: 1, background: true, position: 1, content: b),
+          WorldbookEntry(
+            characterId: 1,
+            background: true,
+            position: 0,
+            content: a,
+          ),
+          WorldbookEntry(
+            characterId: 1,
+            background: true,
+            position: 1,
+            content: b,
+          ),
         ],
       );
       final prompt = backend.lastRequest!.systemPrompt;
@@ -999,7 +1494,12 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         features: const BackgroundFeatures(variables: false, image: true),
         worldbook: [
           for (var i = 0; i < contents.length; i++)
-            WorldbookEntry(characterId: 1, background: true, position: i, content: contents[i]),
+            WorldbookEntry(
+              characterId: 1,
+              background: true,
+              position: i,
+              content: contents[i],
+            ),
         ],
       );
       final prompt = backend.lastRequest!.systemPrompt;
@@ -1010,100 +1510,141 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     });
   });
 
-  test('carries the background reasoning level into the request; defaults to off', () async {
-    // v48:后台推理强度是独立设置 —— 透传进 LlmRequest(openai 端点随后映射
-    // reasoning_effort,anthropic 映射 thinking 预算,均有各自 wire 测试)。
-    final recording = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    await BackgroundEngine(recording).run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      reasoningLevel: ReasoningLevel.high,
-    );
-    expect(recording.lastRequest!.reasoningLevel, ReasoningLevel.high);
+  test(
+    'carries the background reasoning level into the request; defaults to off',
+    () async {
+      // v48:后台推理强度是独立设置 —— 透传进 LlmRequest(openai 端点随后映射
+      // reasoning_effort,anthropic 映射 thinking 预算,均有各自 wire 测试)。
+      final recording = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      await BackgroundEngine(recording).run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        reasoningLevel: ReasoningLevel.high,
+      );
+      expect(recording.lastRequest!.reasoningLevel, ReasoningLevel.high);
 
-    // 默认 off:不传时与历史行为一致(请求不带推理参数)。
-    final plain = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    await BackgroundEngine(plain).run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-    );
-    expect(plain.lastRequest!.reasoningLevel, ReasoningLevel.off);
-  });
+      // 默认 off:不传时与历史行为一致(请求不带推理参数)。
+      final plain = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      await BackgroundEngine(
+        plain,
+      ).run(model: 'm', variables: const {}, history: const []);
+      expect(plain.lastRequest!.reasoningLevel, ReasoningLevel.off);
+    },
+  );
 
-  test('image turns carry the session image guide as the authoritative direction', () async {
-    // 生图行为规范由会话级"生图指导"承载(与记忆分离)—— 开 image 时
-    // 指导原文进提示,要求场景描述严格遵循其定妆与风格约束。
-    final backend = _RecordingBackend(
-      '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene","imagePrompts":["a","b"]}',
-    );
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'She draws her sword', seq: 0)],
-      features: const BackgroundFeatures(variables: false, image: true),
-      imageCount: 2,
-      imageGuide: '1girl, silver hair, violet eyes, black coat; POV only, never show the user.',
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    expect(prompt, contains('<image_guide>'));
-    expect(prompt, contains('1girl, silver hair, violet eyes, black coat'));
-    expect(prompt, contains('vary only scene-specific pose'));
-    // 多张时同样要求贴合指导。
-    expect(prompt, contains('established appearance EXACTLY as pinned by the'));
-    // 不传记忆时不出现记忆锚定段(锚定段是只读注入,不自行读库)。
-    expect(prompt, isNot(contains('</memory>')));
-  });
+  test(
+    'image turns carry the session image guide as the authoritative direction',
+    () async {
+      // 生图行为规范由会话级"生图指导"承载(与记忆分离)—— 开 image 时
+      // 指导原文进提示,要求场景描述严格遵循其定妆与风格约束。
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene","imagePrompts":["a","b"]}',
+      );
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: 'She draws her sword',
+            seq: 0,
+          ),
+        ],
+        features: const BackgroundFeatures(variables: false, image: true),
+        imageCount: 2,
+        imageGuide:
+            '1girl, silver hair, violet eyes, black coat; POV only, never show the user.',
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains('<image_guide>'));
+      expect(prompt, contains('1girl, silver hair, violet eyes, black coat'));
+      expect(prompt, contains('vary only scene-specific pose'));
+      // 多张时同样要求贴合指导。
+      expect(
+        prompt,
+        contains('established appearance EXACTLY as pinned by the'),
+      );
+      // 不传记忆时不出现记忆锚定段(锚定段是只读注入,不自行读库)。
+      expect(prompt, isNot(contains('</memory>')));
+    },
+  );
 
-  test('image guide absent falls back to the built-in English tag guide', () async {
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene"}');
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'She enters the tavern', seq: 0)],
-      features: const BackgroundFeatures(variables: false, image: true),
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    // 指导为空时回退内置规范:tag 化输出 + kImageTagGuideEn 全文。
-    expect(prompt, contains('<image_guide>'));
-    expect(prompt, contains(kImageTagGuideEn));
-    expect(prompt, isNot(contains('"memory"')));
-  });
+  test(
+    'image guide absent falls back to the built-in English tag guide',
+    () async {
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a scene"}',
+      );
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: 'She enters the tavern',
+            seq: 0,
+          ),
+        ],
+        features: const BackgroundFeatures(variables: false, image: true),
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      // 指导为空时回退内置规范:tag 化输出 + kImageTagGuideEn 全文。
+      expect(prompt, contains('<image_guide>'));
+      expect(prompt, contains(kImageTagGuideEn));
+      expect(prompt, isNot(contains('"memory"')));
+    },
+  );
 
-  test('prompt includes only enabled features and result drops disabled ones', () async {
-    // 只开 variables:即便 LLM 仍返回了 memory/image,也要被丢弃。
-    final backend = _RecordingBackend(
-      '{"activeSkills":["combat"],"variables":{"hp":"8"},"memory":"Dragon cave",'
-      '"panel":null,"imagePrompt":"a cave"}',
-    );
-    final engine = BackgroundEngine(backend);
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {'hp': '10'},
-      history: const [Message(sessionId: 1, role: 'user', content: 'north', seq: 0)],
-      features: const BackgroundFeatures(variables: true, image: false),
-    ));
+  test(
+    'prompt includes only enabled features and result drops disabled ones',
+    () async {
+      // 只开 variables:即便 LLM 仍返回了 memory/image,也要被丢弃。
+      final backend = _RecordingBackend(
+        '{"activeSkills":["combat"],"variables":{"hp":"8"},"memory":"Dragon cave",'
+        '"panel":null,"imagePrompt":"a cave"}',
+      );
+      final engine = BackgroundEngine(backend);
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {'hp': '10'},
+          history: const [
+            Message(sessionId: 1, role: 'user', content: 'north', seq: 0),
+          ],
+          features: const BackgroundFeatures(variables: true, image: false),
+        ),
+      );
 
-    // 提示里只有 variables 块,没有 memory/image 指令。
-    final prompt = backend.lastRequest!.systemPrompt;
-    expect(prompt, contains('<variables>'));
-    expect(prompt, isNot(contains('Available skills')));
-    expect(prompt, isNot(contains('# image')));
-    expect(prompt, isNot(contains('<memory>')));
+      // 提示里只有 variables 块,没有 memory/image 指令。
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains('<variables>'));
+      expect(prompt, isNot(contains('Available skills')));
+      expect(prompt, isNot(contains('# image')));
+      expect(prompt, isNot(contains('<memory>')));
 
-    // 只保留 variables 字段,其余即使 LLM 返回也被清空(记忆恒为 null)。
-    expect(result.variableUpdates, {'hp': '8'});
-    expect(result.memoryUpdate, isNull);
-    expect(result.imagePrompt, isNull);
-  });
+      // 只保留 variables 字段,其余即使 LLM 返回也被清空(记忆恒为 null)。
+      expect(result.variableUpdates, {'hp': '8'});
+      expect(result.memoryUpdate, isNull);
+      expect(result.imagePrompt, isNull);
+    },
+  );
 
   test('fails with cancelled when cancelled mid-stream', () async {
     var cancelled = false;
     final release = Completer<void>();
-    final backend = _GateBackend('{"activeSkills":["combat"],"variables":{},"memory":null}', release.future);
+    final backend = _GateBackend(
+      '{"activeSkills":["combat"],"variables":{},"memory":null}',
+      release.future,
+    );
     final engine = BackgroundEngine(backend);
 
     final future = engine.run(
@@ -1121,40 +1662,64 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     release.complete(); // 放行流结束 → 触发流结束后的取消检查。
     final outcome = await future;
     expect(outcome, isA<BackgroundRunFailure>());
-    expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.cancelled);
+    expect(
+      (outcome as BackgroundRunFailure).reason,
+      BackgroundFailureReason.cancelled,
+    );
   });
 
-  test('when image is enabled the prompt REQUIRES imagePrompt instead of allowing null', () async {
-    // 回归防护「后台生图不生效」:旧的 image 指令是"optional,否则 null",让后台
-    // LLM 在纯文本 RP 里几乎总是返回 null → 自动生图从不触发。现在改为"always
-    // provide 当前场景描述"。
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a torch-lit cave"}');
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'I enter the cave', seq: 0)],
-      features: const BackgroundFeatures(variables: false, image: true),
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    // 必须把 imagePrompt 作为必填、并明确要求始终提供场景描述(而非"否则 null")。
-    expect(prompt, contains('"imagePrompt": "<'));
-    expect(prompt, isNot(contains('or null')));
-    expect(prompt, isNot(contains('only when a visual should be rendered')));
-    expect(prompt.toLowerCase(), contains('always'));
-  });
+  test(
+    'when image is enabled the prompt REQUIRES imagePrompt instead of allowing null',
+    () async {
+      // 回归防护「后台生图不生效」:旧的 image 指令是"optional,否则 null",让后台
+      // LLM 在纯文本 RP 里几乎总是返回 null → 自动生图从不触发。现在改为"always
+      // provide 当前场景描述"。
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a torch-lit cave"}',
+      );
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: 'I enter the cave',
+            seq: 0,
+          ),
+        ],
+        features: const BackgroundFeatures(variables: false, image: true),
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      // 必须把 imagePrompt 作为必填、并明确要求始终提供场景描述(而非"否则 null")。
+      expect(prompt, contains('"imagePrompt": "<'));
+      expect(prompt, isNot(contains('or null')));
+      expect(prompt, isNot(contains('only when a visual should be rendered')));
+      expect(prompt.toLowerCase(), contains('always'));
+    },
+  );
 
   test('image guidance embeds the NovelAI tag guide (tags, not prose)', () async {
     // 后台生图提示词从"自由自然语言画面描述"升级为"英文 NovelAI tag 串":
     // 无会话指导时回退 kImageTagGuideEn(八类组织/权重/画面限制/一致性)——
     // imagePrompt/imagePrompts 才可直接作生图后端的 tag。
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,'
-        '"imagePrompt":"1girl, silver hair, {{{{long hair}}}}, standing, bedroom, night, looking at viewer"}');
+    final backend = _RecordingBackend(
+      '{"activeSkills":[],"variables":{},"memory":null,'
+      '"imagePrompt":"1girl, silver hair, {{{{long hair}}}}, standing, bedroom, night, looking at viewer"}',
+    );
     final engine = BackgroundEngine(backend);
     await engine.run(
       model: 'm',
       variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'she enters the room', seq: 0)],
+      history: const [
+        Message(
+          sessionId: 1,
+          role: 'user',
+          content: 'she enters the room',
+          seq: 0,
+        ),
+      ],
       features: const BackgroundFeatures(variables: false, image: true),
     );
     final prompt = backend.lastRequest!.systemPrompt;
@@ -1163,24 +1728,37 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     expect(prompt, contains(kImageTagGuideEn));
     expect(prompt, contains('comma-separated English tags in NovelAI style'));
     // 关闭生图时 tag 规范不出现(只随 image 块下发,不污染其余后台请求)。
-    final noImage = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
+    final noImage = _RecordingBackend(
+      '{"activeSkills":[],"variables":{},"memory":null}',
+    );
     await BackgroundEngine(noImage).run(
       model: 'm',
       variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
+      history: const [
+        Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+      ],
       features: const BackgroundFeatures(variables: false, image: false),
     );
-    expect(noImage.lastRequest!.systemPrompt, isNot(contains(kImageTagGuideEn)));
+    expect(
+      noImage.lastRequest!.systemPrompt,
+      isNot(contains(kImageTagGuideEn)),
+    );
   });
 
   test('image rounds cache only the stable background prefix', () async {
-    final backend = _RecordingBackend('{"variables":{},"imagePrompt":"a scene"}');
+    final backend = _RecordingBackend(
+      '{"variables":{},"imagePrompt":"a scene"}',
+    );
     final engine = BackgroundEngine(backend);
     await engine.run(
       model: 'm',
       variables: const {'hp': '10'},
-      history: const [Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0)],
-      variableHistory: const [Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0)],
+      history: const [
+        Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0),
+      ],
+      variableHistory: const [
+        Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0),
+      ],
       imageGuide: 'fixed look',
       memory: 'met at the tavern',
       character: const CharacterCard(name: 'Alice'),
@@ -1219,7 +1797,9 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
           const Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
           Message(sessionId: 1, role: 'assistant', content: reply, seq: seq),
         ],
-        variableHistory: [Message(sessionId: 1, role: 'assistant', content: reply, seq: seq)],
+        variableHistory: [
+          Message(sessionId: 1, role: 'assistant', content: reply, seq: seq),
+        ],
         imageGuide: 'fixed look',
         memory: 'met at the tavern',
         character: const CharacterCard(name: 'Alice'),
@@ -1230,65 +1810,98 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       );
     }
 
-    final first = await runRound(reply: 'first reply', seq: 1, variables: const {'hp': '10'});
-    final second = await runRound(reply: 'second reply', seq: 2, variables: const {'hp': '9'});
+    final first = await runRound(
+      reply: 'first reply',
+      seq: 1,
+      variables: const {'hp': '10'},
+    );
+    final second = await runRound(
+      reply: 'second reply',
+      seq: 2,
+      variables: const {'hp': '9'},
+    );
     // 转录与变量每轮变化,但稳定前缀逐字节一致,缓存断点才有意义。
     expect(second.stable, first.stable);
     expect(second.variable, isNot(first.variable));
   });
 
-  test('variable-only rounds keep prompt caching off and send one plain system prompt', () async {
-    final backend = _RecordingBackend('{"variables":{}}');
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {'hp': '10'},
-      history: const [Message(sessionId: 1, role: 'user', content: 'I draw my sword', seq: 0)],
-      features: const BackgroundFeatures(variables: true, image: false),
-    );
-    final request = backend.lastRequest!;
-    // 变量轮稳定段只有任务契约,达不到 Anthropic 的最小缓存段长,继续整串发送。
-    expect(request.cacheContext, isFalse);
-    expect(request.cacheMessageBreakpoint, isFalse);
-    expect(request.stableSystemPart, isNull);
-    expect(request.variableSystemPart, isNull);
-    // 整串提示为结构化标签分段:任务说明 + 转录 + 状态块。
-    final prompt = request.systemPrompt;
-    expect(prompt, contains('background state-maintenance agent'));
-    expect(prompt, contains('<recent_conversation>'));
-    expect(prompt, contains('user: I draw my sword'));
-    // 技能已迁出后台维护(v37):提示不再包含 skills 状态块。
-    expect(prompt, isNot(contains('Available skills')));
-    expect(prompt, contains('<variables>'));
-    expect(prompt, contains('{"hp":"10"}'));
-    // 不传记忆时不注入记忆锚定段。
-    expect(prompt, isNot(contains('</memory>')));
-    expect(request.messages.single.content, isNot(contains('I draw my sword')));
-  });
+  test(
+    'variable-only rounds keep prompt caching off and send one plain system prompt',
+    () async {
+      final backend = _RecordingBackend('{"variables":{}}');
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {'hp': '10'},
+        history: const [
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: 'I draw my sword',
+            seq: 0,
+          ),
+        ],
+        features: const BackgroundFeatures(variables: true, image: false),
+      );
+      final request = backend.lastRequest!;
+      // 变量轮稳定段只有任务契约,达不到 Anthropic 的最小缓存段长,继续整串发送。
+      expect(request.cacheContext, isFalse);
+      expect(request.cacheMessageBreakpoint, isFalse);
+      expect(request.stableSystemPart, isNull);
+      expect(request.variableSystemPart, isNull);
+      // 整串提示为结构化标签分段:任务说明 + 转录 + 状态块。
+      final prompt = request.systemPrompt;
+      expect(prompt, contains('background state-maintenance agent'));
+      expect(prompt, contains('<recent_conversation>'));
+      expect(prompt, contains('user: I draw my sword'));
+      // 技能已迁出后台维护(v37):提示不再包含 skills 状态块。
+      expect(prompt, isNot(contains('Available skills')));
+      expect(prompt, contains('<variables>'));
+      expect(prompt, contains('{"hp":"10"}'));
+      // 不传记忆时不注入记忆锚定段。
+      expect(prompt, isNot(contains('</memory>')));
+      expect(
+        request.messages.single.content,
+        isNot(contains('I draw my sword')),
+      );
+    },
+  );
 
-  test('rerun instruction stays in the volatile part to keep anchors cacheable', () async {
-    final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
-    await BackgroundEngine(backend).run(
-      model: 'm',
-      variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
-      rerunContext: const RerunContext(direction: 'darker'),
-    );
-    final request = backend.lastRequest!;
-    expect(request.cacheContext, isTrue);
-    expect(request.stableSystemPart, isNot(contains('<rerun_instruction>')));
-    expect(request.variableSystemPart, contains('<rerun_instruction>'));
-    // 重跑说明位于整段提示的最末,作为模型最后读到的指令。
-    expect(request.variableSystemPart!.trimRight(), endsWith('</rerun_instruction>'));
-  });
+  test(
+    'rerun instruction stays in the volatile part to keep anchors cacheable',
+    () async {
+      final backend = _RecordingBackend('{"variables":{},"imagePrompt":"x"}');
+      await BackgroundEngine(backend).run(
+        model: 'm',
+        variables: const {},
+        history: const [
+          Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+        ],
+        rerunContext: const RerunContext(direction: 'darker'),
+      );
+      final request = backend.lastRequest!;
+      expect(request.cacheContext, isTrue);
+      expect(request.stableSystemPart, isNot(contains('<rerun_instruction>')));
+      expect(request.variableSystemPart, contains('<rerun_instruction>'));
+      // 重跑说明位于整段提示的最末,作为模型最后读到的指令。
+      expect(
+        request.variableSystemPart!.trimRight(),
+        endsWith('</rerun_instruction>'),
+      );
+    },
+  );
 
   test('omits the state block when no state features are enabled', () async {
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a cave"}');
+    final backend = _RecordingBackend(
+      '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a cave"}',
+    );
     final engine = BackgroundEngine(backend);
     await engine.run(
       model: 'm',
       variables: const {},
-      history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
+      history: const [
+        Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+      ],
       features: const BackgroundFeatures(variables: false, image: true),
     );
     final request = backend.lastRequest!;
@@ -1299,67 +1912,106 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     expect(prompt, isNot(contains('Current long-term memory')));
   });
 
-  test('memory regenerate prompt carries full transcript + draft, capping the draft at maxMemoryChars', () async {
-    // 全量重生成:角色卡 + 全部活跃对话 + 既有记忆草稿一并送入;既有记忆
-    // 超长时截断保留开头(与记忆截断兜底同规格)。
-    final backend = _RecordingBackend('{"memory":"new memory"}');
-    final engine = BackgroundEngine(backend);
-    final longDraft = '${'fact-'.padRight(BackgroundEngine.maxMemoryChars, 'x')}ZZTAILZZ';
-    await engine.runMemoryRegenerate(
-      model: 'm',
-      character: const CharacterCard(name: 'Alice', description: 'knight'),
-      history: [
-        const Message(sessionId: 1, role: 'user', content: 'q1', seq: 0),
-        const Message(sessionId: 1, role: 'assistant', content: 'a1', seq: 1),
-        // 附件行不进重生成转录。
-        Message(sessionId: 1, role: 'user', content: '<system-reminder>lore</system-reminder>', seq: 2, kind: MessageKind.attachment, refId: 'wb:1'),
-        const Message(sessionId: 1, role: 'system', content: 'summary row', seq: 3),
-      ],
-      currentMemory: longDraft,
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    expect(prompt, contains('recomposing the long-term memory'));
-    expect(prompt, contains('Full conversation transcript'));
-    expect(prompt, contains('user: q1'));
-    expect(prompt, contains('assistant: a1'));
-    expect(prompt, isNot(contains('system-reminder')));
-    expect(prompt, isNot(contains('summary row')));
-    expect(prompt, contains('Existing memory'));
-    expect(prompt, contains(longDraft.substring(0, 200)));
-    expect(prompt, contains('已截断'));
-    expect(prompt, isNot(contains('ZZTAILZZ')));
-    final result = ok(await engine.runMemoryRegenerate(
-      model: 'm',
-      character: const CharacterCard(name: 'Alice'),
-      history: const [],
-    ));
-    expect(result.memoryUpdate, 'new memory');
-  });
+  test(
+    'memory regenerate prompt carries full transcript + draft, capping the draft at maxMemoryChars',
+    () async {
+      // 全量重生成:角色卡 + 全部活跃对话 + 既有记忆草稿一并送入;既有记忆
+      // 超长时截断保留开头(与记忆截断兜底同规格)。
+      final backend = _RecordingBackend('{"memory":"new memory"}');
+      final engine = BackgroundEngine(backend);
+      final longDraft =
+          '${'fact-'.padRight(BackgroundEngine.maxMemoryChars, 'x')}ZZTAILZZ';
+      await engine.runMemoryRegenerate(
+        model: 'm',
+        character: const CharacterCard(name: 'Alice', description: 'knight'),
+        history: [
+          const Message(sessionId: 1, role: 'user', content: 'q1', seq: 0),
+          const Message(sessionId: 1, role: 'assistant', content: 'a1', seq: 1),
+          // 附件行不进重生成转录。
+          Message(
+            sessionId: 1,
+            role: 'user',
+            content: '<system-reminder>lore</system-reminder>',
+            seq: 2,
+            kind: MessageKind.attachment,
+            refId: 'wb:1',
+          ),
+          const Message(
+            sessionId: 1,
+            role: 'system',
+            content: 'summary row',
+            seq: 3,
+          ),
+        ],
+        currentMemory: longDraft,
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains('recomposing the long-term memory'));
+      expect(prompt, contains('Full conversation transcript'));
+      expect(prompt, contains('user: q1'));
+      expect(prompt, contains('assistant: a1'));
+      expect(prompt, isNot(contains('system-reminder')));
+      expect(prompt, isNot(contains('summary row')));
+      expect(prompt, contains('Existing memory'));
+      expect(prompt, contains(longDraft.substring(0, 200)));
+      expect(prompt, contains('已截断'));
+      expect(prompt, isNot(contains('ZZTAILZZ')));
+      final result = ok(
+        await engine.runMemoryRegenerate(
+          model: 'm',
+          character: const CharacterCard(name: 'Alice'),
+          history: const [],
+        ),
+      );
+      expect(result.memoryUpdate, 'new memory');
+    },
+  );
 
-  test('image guide init prompt asks for fixed-appearance tag guide from the card', () async {
-    final backend = _RecordingBackend('{"imageGuide":"1girl, silver hair, {{{blue eyes}}}"}');
-    final engine = BackgroundEngine(backend);
-    final outcome = await engine.runImageGuideInit(
-      model: 'm',
-      character: const CharacterCard(name: 'Alice', description: 'silver-haired knight'),
-      worldbook: const [WorldbookEntry(characterId: 1, keys: [], constant: true, content: 'She never removes her coat.')],
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    expect(prompt, contains('image direction guide'));
-    expect(prompt, contains('FIXED appearance'));
-    expect(prompt, contains('never drift'));
-    expect(prompt, contains('Name: Alice'));
-    expect(prompt, contains('She never removes her coat.'));
-    final result = ok(outcome);
-    expect(result.imageGuide, '1girl, silver hair, {{{blue eyes}}}');
-    // 缺 imageGuide 字段 → parseFailure 细分(主动轮成功判据)。
-    final missing = await BackgroundEngine(_JsonBackend('{"imagePrompt":"x"}')).runImageGuideInit(
-      model: 'm',
-      character: const CharacterCard(name: 'A'),
-    );
-    expect(missing, isA<BackgroundRunFailure>());
-    expect((missing as BackgroundRunFailure).reason, BackgroundFailureReason.parseFailure);
-  });
+  test(
+    'image guide init prompt asks for fixed-appearance tag guide from the card',
+    () async {
+      final backend = _RecordingBackend(
+        '{"imageGuide":"1girl, silver hair, {{{blue eyes}}}"}',
+      );
+      final engine = BackgroundEngine(backend);
+      final outcome = await engine.runImageGuideInit(
+        model: 'm',
+        character: const CharacterCard(
+          name: 'Alice',
+          description: 'silver-haired knight',
+        ),
+        worldbook: const [
+          WorldbookEntry(
+            characterId: 1,
+            keys: [],
+            constant: true,
+            content: 'She never removes her coat.',
+          ),
+        ],
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains('image direction guide'));
+      expect(prompt, contains('FIXED appearance'));
+      expect(prompt, contains('never drift'));
+      expect(prompt, contains('Name: Alice'));
+      expect(prompt, contains('She never removes her coat.'));
+      final result = ok(outcome);
+      expect(result.imageGuide, '1girl, silver hair, {{{blue eyes}}}');
+      // 缺 imageGuide 字段 → parseFailure 细分(主动轮成功判据)。
+      final missing =
+          await BackgroundEngine(
+            _JsonBackend('{"imagePrompt":"x"}'),
+          ).runImageGuideInit(
+            model: 'm',
+            character: const CharacterCard(name: 'A'),
+          );
+      expect(missing, isA<BackgroundRunFailure>());
+      expect(
+        (missing as BackgroundRunFailure).reason,
+        BackgroundFailureReason.parseFailure,
+      );
+    },
+  );
 
   test(
     'image guide regenerate prompt carries full transcript + draft, capping the draft',
@@ -1439,83 +2091,107 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     },
   );
 
-  test('active-round constant worldbook is injected in full (no cap)', () async {
-    // 后台世界书注入不设上限:常驻条目完整进入初始化请求,不做逐条或总量截断。
-    final contents = [
-      for (var i = 0; i < 5; i++) String.fromCharCode(65 + i) * 2000,
-    ];
-    final backend = _RecordingBackend('{"imageGuide":"1girl"}');
-    await BackgroundEngine(backend).runImageGuideInit(
-      model: 'm',
-      character: const CharacterCard(name: 'Alice'),
-      worldbook: [
-        for (var i = 0; i < contents.length; i++)
-          WorldbookEntry(
-            characterId: 1,
-            keys: const [],
-            constant: true,
-            position: i,
-            content: contents[i],
-          ),
-      ],
-    );
-    final prompt = backend.lastRequest!.systemPrompt;
-    // 5 × 2000 = 10000 字全部进入,无截断标记。
-    for (final content in contents) {
-      expect(prompt, contains(content));
-    }
-    expect(prompt, isNot(contains('超长已截断')));
-  });
+  test(
+    'active-round constant worldbook is injected in full (no cap)',
+    () async {
+      // 后台世界书注入不设上限:常驻条目完整进入初始化请求,不做逐条或总量截断。
+      final contents = [
+        for (var i = 0; i < 5; i++) String.fromCharCode(65 + i) * 2000,
+      ];
+      final backend = _RecordingBackend('{"imageGuide":"1girl"}');
+      await BackgroundEngine(backend).runImageGuideInit(
+        model: 'm',
+        character: const CharacterCard(name: 'Alice'),
+        worldbook: [
+          for (var i = 0; i < contents.length; i++)
+            WorldbookEntry(
+              characterId: 1,
+              keys: const [],
+              constant: true,
+              position: i,
+              content: contents[i],
+            ),
+        ],
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      // 5 × 2000 = 10000 字全部进入,无截断标记。
+      for (final content in contents) {
+        expect(prompt, contains(content));
+      }
+      expect(prompt, isNot(contains('超长已截断')));
+    },
+  );
 
-  test('applies valid fields even when another field is malformed (C2)', () async {
-    // activeSkills 已是退役键(v37):即便 LLM 把它给成字符串也不影响其余字段;
-    // memory 字段的容错经主动记忆轮(runMemoryInit)验证 —— 快状态轮恒清空。
-    final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":"combat","variables":{"hp":"8"},"memory":"Dragon cave"}'),
-    );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
-    expect(result.variableUpdates, {'hp': '8'}); // 其余字段不受影响
-    expect(result.memoryUpdate, isNull); // 快状态轮记忆恒清空
-    final active = ok(await engine.runMemoryInit(
-      model: 'm',
-      character: const CharacterCard(name: 'A'),
-    ));
-    expect(active.memoryUpdate, 'Dragon cave');
-  });
+  test(
+    'applies valid fields even when another field is malformed (C2)',
+    () async {
+      // activeSkills 已是退役键(v37):即便 LLM 把它给成字符串也不影响其余字段;
+      // memory 字段的容错经主动记忆轮(runMemoryInit)验证 —— 快状态轮恒清空。
+      final engine = BackgroundEngine(
+        _JsonBackend(
+          '{"activeSkills":"combat","variables":{"hp":"8"},"memory":"Dragon cave"}',
+        ),
+      );
+      final result = ok(
+        await engine.run(model: 'm', variables: const {}, history: const []),
+      );
+      expect(result.variableUpdates, {'hp': '8'}); // 其余字段不受影响
+      expect(result.memoryUpdate, isNull); // 快状态轮记忆恒清空
+      final active = ok(
+        await engine.runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
+      expect(active.memoryUpdate, 'Dragon cave');
+    },
+  );
 
-  test('passes model temperature untouched; unset model maxTokens sends none', () async {
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      temperature: 0.9,
-    );
-    final request = backend.lastRequest!;
-    // 后台不再夹取温度:模型配置多少就透传多少。
-    expect(request.temperature, 0.9);
-    // 未配置模型级「最大输出 tokens」时不发送,由服务商兜底(与主写一致)。
-    expect(request.maxTokens, isNull);
-  });
+  test(
+    'passes model temperature untouched; unset model maxTokens sends none',
+    () async {
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        temperature: 0.9,
+      );
+      final request = backend.lastRequest!;
+      // 后台不再夹取温度:模型配置多少就透传多少。
+      expect(request.temperature, 0.9);
+      // 未配置模型级「最大输出 tokens」时不发送,由服务商兜底(与主写一致)。
+      expect(request.maxTokens, isNull);
+    },
+  );
 
-  test('forwards model-level maxTokens untouched (main-write parity)', () async {
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
-    final engine = BackgroundEngine(backend);
-    await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      temperature: 0.2,
-      maxTokens: 3000,
-    );
-    final request = backend.lastRequest!;
-    expect(request.temperature, 0.2);
-    expect(request.maxTokens, 3000);
-  });
+  test(
+    'forwards model-level maxTokens untouched (main-write parity)',
+    () async {
+      final backend = _RecordingBackend(
+        '{"activeSkills":[],"variables":{},"memory":null}',
+      );
+      final engine = BackgroundEngine(backend);
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        temperature: 0.2,
+        maxTokens: 3000,
+      );
+      final request = backend.lastRequest!;
+      expect(request.temperature, 0.2);
+      expect(request.maxTokens, 3000);
+    },
+  );
 
   test('does not clamp excessive temperature', () async {
-    final backend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null}');
+    final backend = _RecordingBackend(
+      '{"activeSkills":[],"variables":{},"memory":null}',
+    );
     final engine = BackgroundEngine(backend);
     await engine.run(
       model: 'm',
@@ -1531,7 +2207,9 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
 
   test('fast-state and active rounds forward model maxTokens', () async {
     // 输出上限只跟随模型配置:快状态轮与记忆主动轮带同一个模型级上限。
-    final fastBackend = _RecordingBackend('{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a cave"}');
+    final fastBackend = _RecordingBackend(
+      '{"activeSkills":[],"variables":{},"memory":null,"imagePrompt":"a cave"}',
+    );
     await BackgroundEngine(fastBackend).run(
       model: 'm',
       variables: const {},
@@ -1559,18 +2237,28 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     expect(regenBackend.lastRequest!.maxTokens, 3000);
   });
 
-  test('repairs a JSON value truncated by the output cap, keeping the leading fields', () async {
-    // 输出到上限被截断(memory 值写到一半):修复兜底补上收尾引号与右括号,memory
-    // 字段(JSON 形状排最前)整段存活;截断发生点之后的字段自然缺失,不再整轮
-    // "解析失败"。
-    final engine = BackgroundEngine(
-      _JsonBackend('{"memory":"The sword is cursed. The dragon sleeps under the mountain, '
-          'its hoard of silver untouched for a thousand years."'),
-    );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
-    expect(result.memoryUpdate, contains('The sword is cursed.'));
-    expect(result.imagePrompt, isNull);
-  });
+  test(
+    'repairs a JSON value truncated by the output cap, keeping the leading fields',
+    () async {
+      // 输出到上限被截断(memory 值写到一半):修复兜底补上收尾引号与右括号,memory
+      // 字段(JSON 形状排最前)整段存活;截断发生点之后的字段自然缺失,不再整轮
+      // "解析失败"。
+      final engine = BackgroundEngine(
+        _JsonBackend(
+          '{"memory":"The sword is cursed. The dragon sleeps under the mountain, '
+          'its hoard of silver untouched for a thousand years."',
+        ),
+      );
+      final result = ok(
+        await engine.runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
+      expect(result.memoryUpdate, contains('The sword is cursed.'));
+      expect(result.imagePrompt, isNull);
+    },
+  );
 
   test('repairs unescaped newlines inside a memory string value', () async {
     // 模型把多行记忆直接写进 JSON 字符串(未转义换行)→ 整串解码炸;修复按
@@ -1578,66 +2266,100 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     final engine = BackgroundEngine(
       _JsonBackend('{"memory":"line one\nline two","imagePrompt":"a cave"}'),
     );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final result = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(result.memoryUpdate, 'line one\nline two');
-    final fast = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-    ));
+    final fast = ok(
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        features: const BackgroundFeatures(variables: false, image: true),
+      ),
+    );
     expect(fast.imagePrompt, 'a cave');
   });
 
-  test('repairs truncation between fields, keeping the earlier field', () async {
-    // 截断发生在 memory 完整落出之后、下一个键刚开始:memory 保留,尾部字段缺失,
-    // 不再整轮解析失败。
-    final engine = BackgroundEngine(
-      _JsonBackend('{"memory":"Dragon cave","imageProm'),
-    );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
-    expect(result.memoryUpdate, 'Dragon cave');
-    expect(result.imagePrompt, isNull);
-  });
+  test(
+    'repairs truncation between fields, keeping the earlier field',
+    () async {
+      // 截断发生在 memory 完整落出之后、下一个键刚开始:memory 保留,尾部字段缺失,
+      // 不再整轮解析失败。
+      final engine = BackgroundEngine(
+        _JsonBackend('{"memory":"Dragon cave","imageProm'),
+      );
+      final result = ok(
+        await engine.runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
+      expect(result.memoryUpdate, 'Dragon cave');
+      expect(result.imagePrompt, isNull);
+    },
+  );
 
   test('repairs an unquoted imagePrompt key', () async {
     // 裸键漏引号(模型常见笔误)→ 修复补引号,两个字段照常解出。
     final engine = BackgroundEngine(
       _JsonBackend('{"memory":"Dragon cave", imagePrompt: "a torch-lit cave"}'),
     );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final result = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(result.memoryUpdate, 'Dragon cave');
-    final fast = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-    ));
+    final fast = ok(
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        features: const BackgroundFeatures(variables: false, image: true),
+      ),
+    );
     expect(fast.imagePrompt, 'a torch-lit cave');
   });
 
-  test('repairs a head-cut quoted key and does NOT crash with RangeError', () async {
-    // 输出掐在「键已闭合、值未开始」的位置(`{"activeSkills"`):旧修复补不出
-    // `:null`,修出的 `{"activeSkills"}` 无法解析;且 _repairJson 在 start==0
-    // 时做 `lastIndexOf('{', -1)` 抛 RangeError,逃出 run() 变成整轮异常。
-    // 现在补 `:null` 成 `{"activeSkills":null}`,键下的 null 被字段级容错吸收。
-    final engine = BackgroundEngine(_JsonBackend('{"activeSkills"'));
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-    ));
-    // 修复补 ":null" 成可解析对象;退役键被忽略,整轮不判解析失败。
-    expect(result.memoryUpdate, isNull);
-    expect(result.variableUpdates, isEmpty);
-  });
+  test(
+    'repairs a head-cut quoted key and does NOT crash with RangeError',
+    () async {
+      // 输出掐在「键已闭合、值未开始」的位置(`{"activeSkills"`):旧修复补不出
+      // `:null`,修出的 `{"activeSkills"}` 无法解析;且 _repairJson 在 start==0
+      // 时做 `lastIndexOf('{', -1)` 抛 RangeError,逃出 run() 变成整轮异常。
+      // 现在补 `:null` 成 `{"activeSkills":null}`,键下的 null 被字段级容错吸收。
+      final engine = BackgroundEngine(_JsonBackend('{"activeSkills"'));
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {},
+          history: const [],
+          features: const BackgroundFeatures(variables: false, image: true),
+        ),
+      );
+      // 修复补 ":null" 成可解析对象;退役键被忽略,整轮不判解析失败。
+      expect(result.memoryUpdate, isNull);
+      expect(result.variableUpdates, isEmpty);
+    },
+  );
 
   test('repairs a full object truncated right after a later key', () async {
     // 记忆在前已完整落出,截断停在第二个键 `"imagePrompt"` 之后:补 `:null`
     // 保住 memory 与整体可解析(不再整轮解析失败)。
-    final engine = BackgroundEngine(_JsonBackend('{"memory":"Dragon cave","imagePrompt"'));
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final engine = BackgroundEngine(
+      _JsonBackend('{"memory":"Dragon cave","imagePrompt"'),
+    );
+    final result = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(result.memoryUpdate, 'Dragon cave');
     expect(result.imagePrompt, isNull);
   });
@@ -1647,96 +2369,147 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     // 括号),数组逗号后的裸值(null/数字)被当成键,修出 `["one","42":null]`
     // 无法解析 → 整轮解析失败。现在按 `stack.last == ']'` 判断数组内逗号,
     // 裸值照常落出;坏项仍由 _asPromptList 过滤。
-    final engine = BackgroundEngine(_JsonBackend('{"memory":"abc","imagePrompts":["one",42,true,"two","t'));
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final engine = BackgroundEngine(
+      _JsonBackend('{"memory":"abc","imagePrompts":["one",42,true,"two","t'),
+    );
+    final result = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(result.memoryUpdate, 'abc');
-    final fast = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-    ));
+    final fast = ok(
+      await engine.run(
+        model: 'm',
+        variables: const {},
+        history: const [],
+        features: const BackgroundFeatures(variables: false, image: true),
+      ),
+    );
     // 只收字符串项:42/true 被丢弃,"t"(截断尾巴被补引号救回)保留。
     expect(fast.imagePrompts, ['one', 'two', 't']);
   });
 
-  test('escapes control characters besides newline/tab inside string values', () async {
-    // 旧修复只转义 \n\r\t;其它 C0 控制字符(\b\f\v\0…)原样写进字符串,
-    // jsonDecode 一律拒绝 → 整轮解析失败。现在按 \uXXXX 转义救回整段。
-    final engine = BackgroundEngine(
-      _JsonBackend('{"memory":"la\u0008ne d\x0cw","imagePrompt":"x"}'),
-    );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
-    expect(result.memoryUpdate, 'la\u0008ne d\x0cw');
-  });
+  test(
+    'escapes control characters besides newline/tab inside string values',
+    () async {
+      // 旧修复只转义 \n\r\t;其它 C0 控制字符(\b\f\v\0…)原样写进字符串,
+      // jsonDecode 一律拒绝 → 整轮解析失败。现在按 \uXXXX 转义救回整段。
+      final engine = BackgroundEngine(
+        _JsonBackend('{"memory":"la\u0008ne d\x0cw","imagePrompt":"x"}'),
+      );
+      final result = ok(
+        await engine.runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
+      expect(result.memoryUpdate, 'la\u0008ne d\x0cw');
+    },
+  );
 
-  test('a truncated key alone still parses instead of failing the turn', () async {
-    // 输出在一开始(仅一个未闭合键)就被截断 → 修复救出空对象,内存/生图照旧
-    // 无更新,但不误报"解析失败"。
-    final engine = BackgroundEngine(_JsonBackend('{"memor'));
-    final result = ok(await engine.run(
-      model: 'm',
-      variables: const {},
-      history: const [],
-      features: const BackgroundFeatures(variables: false, image: true),
-    ));
-    expect(result.memoryUpdate, isNull);
-  });
+  test(
+    'a truncated key alone still parses instead of failing the turn',
+    () async {
+      // 输出在一开始(仅一个未闭合键)就被截断 → 修复救出空对象,内存/生图照旧
+      // 无更新,但不误报"解析失败"。
+      final engine = BackgroundEngine(_JsonBackend('{"memor'));
+      final result = ok(
+        await engine.run(
+          model: 'm',
+          variables: const {},
+          history: const [],
+          features: const BackgroundFeatures(variables: false, image: true),
+        ),
+      );
+      expect(result.memoryUpdate, isNull);
+    },
+  );
 
   test('repair prefers the last JSON object over leading reasoning', () async {
     // 模型先输出思考(带花括号)再给目标对象,且目标对象被截断:整串/切片都救不回
     // 时,修复按"最后一个 {" 候选命中目标对象。
     final engine = BackgroundEngine(
-      _JsonBackend('Let me think: {maybe} Final JSON: {"memory":"Dragon cave","imagePrompt'),
+      _JsonBackend(
+        'Let me think: {maybe} Final JSON: {"memory":"Dragon cave","imagePrompt',
+      ),
     );
-    final result = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final result = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(result.memoryUpdate, 'Dragon cave');
   });
 
-  test('parses a JSON object followed by trailing text containing a closing brace', () async {
-    // 旧实现 first-{/last-} 切片会取到末尾的 },导致整轮解析失败。
-    final engine = BackgroundEngine(_JsonBackend('{"activeSkills":[],"variables":{"hp":"7"},"memory":null} done }'));
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
-    expect(result.variableUpdates, {'hp': '7'});
-  });
+  test(
+    'parses a JSON object followed by trailing text containing a closing brace',
+    () async {
+      // 旧实现 first-{/last-} 切片会取到末尾的 },导致整轮解析失败。
+      final engine = BackgroundEngine(
+        _JsonBackend(
+          '{"activeSkills":[],"variables":{"hp":"7"},"memory":null} done }',
+        ),
+      );
+      final result = ok(
+        await engine.run(model: 'm', variables: const {}, history: const []),
+      );
+      expect(result.variableUpdates, {'hp': '7'});
+    },
+  );
 
   test('parses JSON whose string values contain braces', () async {
     final engine = BackgroundEngine(
-      _JsonBackend('{"activeSkills":[],"variables":{"note":"a } b"},"memory":"met a {dragon}"}'),
+      _JsonBackend(
+        '{"activeSkills":[],"variables":{"note":"a } b"},"memory":"met a {dragon}"}',
+      ),
     );
-    final result = ok(await engine.run(model: 'm', variables: const {}, history: const []));
+    final result = ok(
+      await engine.run(model: 'm', variables: const {}, history: const []),
+    );
     expect(result.variableUpdates, {'note': 'a } b'});
-    final active = ok(await engine.runMemoryInit(model: 'm', character: const CharacterCard(name: 'A')));
+    final active = ok(
+      await engine.runMemoryInit(
+        model: 'm',
+        character: const CharacterCard(name: 'A'),
+      ),
+    );
     expect(active.memoryUpdate, 'met a {dragon}');
   });
 
   test('rejects non-object top-level JSON', () async {
     final engine = BackgroundEngine(_JsonBackend('[1,2,3]'));
-    final outcome = await engine.run(model: 'm', variables: const {}, history: const []);
+    final outcome = await engine.run(
+      model: 'm',
+      variables: const {},
+      history: const [],
+    );
     expect(outcome, isA<BackgroundRunFailure>());
-    expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.parseFailure);
+    expect(
+      (outcome as BackgroundRunFailure).reason,
+      BackgroundFailureReason.parseFailure,
+    );
   });
 
   group('瞬态失败重试与诊断摘要(BK 批)', () {
-    Future<BackgroundRunResult> turn(LlmBackend backend) => BackgroundEngine(backend).run(
-          model: 'm',
-          variables: const {},
-          history: const [],
-        );
+    Future<BackgroundRunResult> turn(LlmBackend backend) => BackgroundEngine(
+      backend,
+    ).run(model: 'm', variables: const {}, history: const []);
 
     test('首试后端报错、重试成功 → 整轮成功(共两次调用)', () async {
       final backend = _ScriptedBackend([
         [const ErrorEvent('upstream reset')],
-        [
-          const TextDelta('{"memory":"ok"}'),
-          const DoneEvent(),
-        ],
+        [const TextDelta('{"memory":"ok"}'), const DoneEvent()],
       ]);
       // 记忆主动轮同样走"首试 + 瞬态重试":报错后重试拿到有效 memory。
-      final init = ok(await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: const CharacterCard(name: 'A'),
-      ));
+      final init = ok(
+        await BackgroundEngine(backend).runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
       expect(init.memoryUpdate, 'ok');
       expect(backend.calls, 2);
     });
@@ -1769,7 +2542,10 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
 
     test('只有思考没有正文 → parseFailure,detail 注明只有思考内容', () async {
       final backend = _ScriptedBackend([
-        [const TextDelta('<think>budget burned here</think>'), const DoneEvent()],
+        [
+          const TextDelta('<think>budget burned here</think>'),
+          const DoneEvent(),
+        ],
         [const TextDelta('<think>again</think>'), const DoneEvent()],
       ]);
       final outcome = await turn(backend);
@@ -1791,10 +2567,12 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         '<think>long reasoning {"partial": true} cut off by token limit</think>'
         '{"memory":"recovered"}',
       );
-      final result = ok(await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: const CharacterCard(name: 'A'),
-      ));
+      final result = ok(
+        await BackgroundEngine(backend).runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'A'),
+        ),
+      );
       expect(result.memoryUpdate, 'recovered');
     });
 
@@ -1809,7 +2587,10 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
         shouldCancel: () => true,
       );
       expect(outcome, isA<BackgroundRunFailure>());
-      expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.cancelled);
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.cancelled,
+      );
       expect(backend.calls, 1);
     });
   });
@@ -1829,7 +2610,9 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       final future = engine.run(
         model: 'm',
         variables: const {},
-        history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
+        history: const [
+          Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+        ],
         shouldCancel: () => cancelled,
         cancelSignal: cancelSignal.future,
       );
@@ -1845,7 +2628,10 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       // 应在远小于流自然结束的等待时间内收敛到 cancelled。
       final outcome = await future.timeout(const Duration(milliseconds: 500));
       expect(outcome, isA<BackgroundRunFailure>());
-      expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.cancelled);
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.cancelled,
+      );
       // 流仍挂起 —— 显式释放避免后端 teardown 警告。
       release.complete();
     });
@@ -1861,13 +2647,18 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
           .run(
             model: 'm',
             variables: const {},
-            history: const [Message(sessionId: 1, role: 'user', content: 'hi', seq: 0)],
+            history: const [
+              Message(sessionId: 1, role: 'user', content: 'hi', seq: 0),
+            ],
             shouldCancel: () => true,
             cancelSignal: cancelSignal.future,
           )
           .timeout(const Duration(milliseconds: 500));
       expect(outcome, isA<BackgroundRunFailure>());
-      expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.cancelled);
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.cancelled,
+      );
     });
   });
 
@@ -1881,11 +2672,13 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
           const DoneEvent(),
         ],
       ]);
-      final result = ok(await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: const CharacterCard(name: 'Alice'),
-        maxTokens: 2048,
-      ));
+      final result = ok(
+        await BackgroundEngine(backend).runMemoryInit(
+          model: 'm',
+          character: const CharacterCard(name: 'Alice'),
+          maxTokens: 2048,
+        ),
+      );
       expect(result.memoryUpdate, 'recovered after retry');
       expect(backend.calls, 2);
       expect(backend.requests[0].maxTokens, 2048);
@@ -1893,7 +2686,9 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
     });
 
     test('memory 字段为结构化对象时序列化为文本,不再判未产出有效记忆', () async {
-      final engine = BackgroundEngine(_JsonBackend('{"memory":{"identity":"Alice","looks":"silver hair"}}'));
+      final engine = BackgroundEngine(
+        _JsonBackend('{"memory":{"identity":"Alice","looks":"silver hair"}}'),
+      );
       final outcome = await engine.runMemoryInit(
         model: 'm',
         character: const CharacterCard(name: 'Alice'),
@@ -1917,11 +2712,11 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
           const DoneEvent(),
         ],
       ]);
-      final result = ok(await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: card,
-        maxTokens: 2048,
-      ));
+      final result = ok(
+        await BackgroundEngine(
+          backend,
+        ).runMemoryInit(model: 'm', character: card, maxTokens: 2048),
+      );
       expect(result.memoryUpdate, 'third time produces');
       expect(backend.calls, 3);
       // 输出上限只跟随模型配置,每次尝试都带同一个值。
@@ -1934,10 +2729,9 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       final backend = _ScriptedBackend([
         [const TextDelta('{}'), const DoneEvent()],
       ]);
-      final outcome = await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: card,
-      );
+      final outcome = await BackgroundEngine(
+        backend,
+      ).runMemoryInit(model: 'm', character: card);
       expect(outcome, isA<BackgroundRunFailure>());
       final failure = outcome as BackgroundRunFailure;
       expect(failure.reason, BackgroundFailureReason.parseFailure);
@@ -1963,63 +2757,200 @@ Use them as the baseline to revise rather than text to copy; keep the establishe
       content: 'Swords are forbidden in the capital.',
     );
 
-    test('composes the initial memory from the character card and constant worldbook only', () async {
-      final backend = _RecordingBackend('{"memory":"Alice is a silver-haired catgirl from Eldoria."}');
-      final engine = BackgroundEngine(backend);
-      final result = ok(await engine.runMemoryInit(
-        model: 'm',
-        character: card,
-        worldbook: const [triggeredEntry, constantEntry],
-      ));
+    test(
+      'composes the initial memory from the character card and constant worldbook only',
+      () async {
+        final backend = _RecordingBackend(
+          '{"memory":"Alice is a silver-haired catgirl from Eldoria."}',
+        );
+        final engine = BackgroundEngine(backend);
+        final result = ok(
+          await engine.runMemoryInit(
+            model: 'm',
+            character: card,
+            worldbook: const [triggeredEntry, constantEntry],
+          ),
+        );
 
-      expect(result.memoryUpdate, 'Alice is a silver-haired catgirl from Eldoria.');
-      // 非 memory 字段一律清空(双保险,防御 LLM 多给字段;activeSkills 键已退役被忽略)。
-      expect(result.variableUpdates, isEmpty);
-      expect(result.imagePrompt, isNull);
+        expect(
+          result.memoryUpdate,
+          'Alice is a silver-haired catgirl from Eldoria.',
+        );
+        // 非 memory 字段一律清空(双保险,防御 LLM 多给字段;activeSkills 键已退役被忽略)。
+        expect(result.variableUpdates, isEmpty);
+        expect(result.imagePrompt, isNull);
 
-      // 提示词只含角色卡与常驻(恒定)世界书;触发型条目不进初始化。
-      final prompt = backend.lastRequest!.systemPrompt;
-      expect(prompt, contains('silver-haired catgirl'));
-      expect(prompt, contains('Eldoria borders the Mistwood'));
-      expect(prompt, isNot(contains('Swords are forbidden')));
-      expect(prompt, contains('Standing worldbook facts'));
-      // 系统消息为空对话形状:初始化不携带会话转录。
-      expect(backend.lastRequest!.messages.single.role, ChatRole.user);
-    });
+        // 提示词只含角色卡与常驻(恒定)世界书;触发型条目不进初始化。
+        final prompt = backend.lastRequest!.systemPrompt;
+        expect(prompt, contains('silver-haired catgirl'));
+        expect(prompt, contains('Eldoria borders the Mistwood'));
+        expect(prompt, isNot(contains('Swords are forbidden')));
+        expect(prompt, contains('Standing worldbook facts'));
+        // 系统消息为空对话形状:初始化不携带会话转录。
+        expect(backend.lastRequest!.messages.single.role, ChatRole.user);
+      },
+    );
 
     test('initialization call forwards the model-level maxTokens', () async {
       final backend = _RecordingBackend('{"memory":"m"}');
-      await BackgroundEngine(backend).runMemoryInit(
-        model: 'm',
-        character: card,
-        maxTokens: 3000,
-      );
+      await BackgroundEngine(
+        backend,
+      ).runMemoryInit(model: 'm', character: card, maxTokens: 3000);
       expect(backend.lastRequest!.maxTokens, 3000);
     });
 
-    test('fails with parseFailure (after retries) when the LLM emits no valid memory', () async {
-      // 缺 memory 字段也纳入重试:三次尝试都只有 {"memory":null} → 失败,
-      // detail 注明缺少 memory(不再以"成功但无记忆"返回)。
-      final engine = BackgroundEngine(_JsonBackend('{"memory":null}'));
-      final outcome = await engine.runMemoryInit(model: 'm', character: card);
-      expect(outcome, isA<BackgroundRunFailure>());
-      final failure = outcome as BackgroundRunFailure;
-      expect(failure.reason, BackgroundFailureReason.parseFailure);
-      expect(failure.detail, contains('memory'));
-    });
+    test(
+      'fails with parseFailure (after retries) when the LLM emits no valid memory',
+      () async {
+        // 缺 memory 字段也纳入重试:三次尝试都只有 {"memory":null} → 失败,
+        // detail 注明缺少 memory(不再以"成功但无记忆"返回)。
+        final engine = BackgroundEngine(_JsonBackend('{"memory":null}'));
+        final outcome = await engine.runMemoryInit(model: 'm', character: card);
+        expect(outcome, isA<BackgroundRunFailure>());
+        final failure = outcome as BackgroundRunFailure;
+        expect(failure.reason, BackgroundFailureReason.parseFailure);
+        expect(failure.detail, contains('memory'));
+      },
+    );
 
     test('fails with parseFailure on malformed JSON', () async {
       final engine = BackgroundEngine(_JsonBackend('not json'));
       final outcome = await engine.runMemoryInit(model: 'm', character: card);
       expect(outcome, isA<BackgroundRunFailure>());
-      expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.parseFailure);
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.parseFailure,
+      );
     });
 
-    test('fails with backendError when the backend emits an error event', () async {
-      final engine = BackgroundEngine(_ErrorBackend());
-      final outcome = await engine.runMemoryInit(model: 'm', character: card);
+    test(
+      'fails with backendError when the backend emits an error event',
+      () async {
+        final engine = BackgroundEngine(_ErrorBackend());
+        final outcome = await engine.runMemoryInit(model: 'm', character: card);
+        expect(outcome, isA<BackgroundRunFailure>());
+        expect(
+          (outcome as BackgroundRunFailure).reason,
+          BackgroundFailureReason.backendError,
+        );
+      },
+    );
+  });
+
+  group('runVariableMaintenance (变量板主动维护)', () {
+    const variables = {'hp': '10', 'loc': 'tavern'};
+    const history = [
+      Message(sessionId: 1, role: 'user', content: 'we leave the cave', seq: 1),
+      Message(
+        sessionId: 1,
+        role: 'assistant',
+        content: 'the road is long',
+        seq: 2,
+      ),
+    ];
+
+    test('数据段与共享 builder 逐字同构,且不含增量/生图/重跑段', () async {
+      final backend = _RecordingBackend(
+        '{"variables":{},"removeVariables":[]}',
+      );
+      ok(
+        await BackgroundEngine(backend).runVariableMaintenance(
+          model: 'm',
+          variables: variables,
+          history: history,
+          deletableVariables: const {'hp'},
+          readonlyVariables: const {'loc'},
+        ),
+      );
+      final prompt = backend.lastRequest!.systemPrompt;
+      expect(prompt, contains(auditHistorySection(history)));
+      expect(prompt, contains(variablesSection(variables)));
+      expect(
+        prompt,
+        contains(variableAccessSection(const {'hp'}, const {'loc'})),
+      );
+      expect(prompt, isNot(contains('<variable_delta>')));
+      expect(prompt, isNot(contains('<recent_conversation>')));
+      expect(prompt, isNot(contains('<image_guide>')));
+      expect(prompt, isNot(contains('<rerun_instruction>')));
+      // 整理契约:合并/修剪/保守优先/权限与上限。
+      expect(prompt, contains('Merge near-duplicate or synonym keys'));
+      expect(prompt, contains('When unsure, DO NOT touch a key'));
+      expect(prompt, contains('At most 5 removals per run'));
+      expect(
+        prompt,
+        contains('readonly keys must never be updated or removed'),
+      );
+      // 变量轮稳定段过短:整串发送、不请求缓存。
+      expect(backend.lastRequest!.cacheContext, isFalse);
+      expect(backend.lastRequest!.stableSystemPart, isNull);
+    });
+
+    test('只产出变量:其余字段一律清空', () async {
+      final backend = _RecordingBackend(
+        '{"variables":{"hp":"8"},"removeVariables":["loc"],'
+        '"imagePrompt":"a cave","memory":"m","imageGuide":"g"}',
+      );
+      final result = ok(
+        await BackgroundEngine(backend).runVariableMaintenance(
+          model: 'm',
+          variables: variables,
+          history: history,
+        ),
+      );
+      expect(result.variableUpdates, {'hp': '8'});
+      expect(result.variableRemovals, ['loc']);
+      expect(result.imagePrompt, isNull);
+      expect(result.imagePrompts, isNull);
+      expect(result.memoryUpdate, isNull);
+      expect(result.imageGuide, isNull);
+    });
+
+    test('无变化时 variables 为空对象也算成功', () async {
+      final result = ok(
+        await BackgroundEngine(
+          _RecordingBackend('{"variables":{},"removeVariables":[]}'),
+        ).runVariableMaintenance(
+          model: 'm',
+          variables: variables,
+          history: history,
+        ),
+      );
+      expect(result.variableUpdates, isEmpty);
+      expect(result.variableRemovals, isEmpty);
+    });
+
+    test('缺 variables 字段纳入重试,最终 parseFailure', () async {
+      final engine = BackgroundEngine(_JsonBackend('{"removeVariables":[]}'));
+      final outcome = await engine.runVariableMaintenance(
+        model: 'm',
+        variables: variables,
+        history: history,
+      );
       expect(outcome, isA<BackgroundRunFailure>());
-      expect((outcome as BackgroundRunFailure).reason, BackgroundFailureReason.backendError);
+      expect(
+        (outcome as BackgroundRunFailure).reason,
+        BackgroundFailureReason.parseFailure,
+      );
+    });
+
+    test('删除键必须与既有键逐字节一致(不 trim,坏项丢弃)', () async {
+      final result = ok(
+        await BackgroundEngine(
+          _RecordingBackend(
+            '{"variables":{},"removeVariables":[" hp ", "", 3, "loc"]}',
+          ),
+        ).runVariableMaintenance(
+          model: 'm',
+          variables: variables,
+          history: history,
+        ),
+      );
+      expect(result.variableRemovals, [' hp ', 'loc']);
+    });
+
+    test('宽窗上限常量与审计同宽', () {
+      expect(BackgroundEngine.maxVariableMaintenanceMessages, 30);
     });
   });
 }

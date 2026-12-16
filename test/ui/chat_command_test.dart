@@ -78,7 +78,7 @@ void main() {
     await tester.tap(find.byTooltip('发送'));
   }
 
-  testWidgets('chat input shows the five slash-command buttons', (tester) async {
+  testWidgets('chat input shows the six slash-command buttons', (tester) async {
     late final AppDatabase db;
     await tester.runAsync(() async {
       db = await openTestDb();
@@ -153,11 +153,11 @@ void main() {
     );
     await _pumpUntilLoaded(tester);
 
-    // 常驻命令与斜杠建议同款 chip:默认折叠,展开后五个命令各一个 ActionChip。
+    // 常驻命令与斜杠建议同款 chip:默认折叠,展开后六个命令各一个 ActionChip。
     expect(find.byType(ActionChip), findsNothing);
     expect(find.byTooltip('展开命令按钮行'), findsOneWidget);
     await expandCommands(tester);
-    expect(find.byType(ActionChip), findsNWidgets(5));
+    expect(find.byType(ActionChip), findsNWidgets(6));
 
     // 折叠按钮内置于输入框:展开时显示上收箭头,点击收起。
     await tester.tap(find.byTooltip('收起命令按钮行'));
@@ -170,7 +170,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('/compact 主动压缩'), findsOneWidget);
     expect(find.text('/rerun 重跑后台'), findsOneWidget);
-    expect(find.byType(ActionChip), findsNWidgets(5));
+    expect(find.byType(ActionChip), findsNWidgets(6));
     await tester.runAsync(() => db.db.close());
   });
 
@@ -233,9 +233,9 @@ void main() {
     // 直接按 ActionChip 取位置:chip 的 tooltip 文案与标签相同,悬停后
     // tooltip 覆盖层会让文本匹配出现两份。
     final chips = find.byType(ActionChip);
-    expect(chips, findsNWidgets(5));
+    expect(chips, findsNWidgets(6));
     final first = tester.getRect(chips.at(0));
-    final last = tester.getRect(chips.at(4));
+    final last = tester.getRect(chips.at(5));
     expect(last.top, first.top, reason: '命令 chip 保持单行,不允许换行');
     expect(last.right, greaterThan(460.0), reason: '窄窗初始状态下最右命令在视口外');
 
@@ -247,7 +247,7 @@ void main() {
     await tester.pump();
 
     final scrolledFirst = tester.getRect(chips.at(0));
-    final scrolledLast = tester.getRect(chips.at(4));
+    final scrolledLast = tester.getRect(chips.at(5));
     expect(scrolledFirst.left, lessThan(first.left), reason: '滚轮应把命令行横向滚动');
     expect(scrolledLast.right, lessThanOrEqualTo(460.0), reason: '滚动后可看到最右命令');
     await tester.runAsync(() => db.db.close());

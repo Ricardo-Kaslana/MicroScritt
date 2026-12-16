@@ -10,7 +10,8 @@ abstract class ChatControllerCommands extends ChatControllerPipeline {
   }
 
   /// 执行一个快捷命令(发送端斜杠命令,命令按钮填入输入框后同样走这里)。
-  /// [args] 是命令名之后的文本,当前仅 `/rerun` 消费为修改方向。
+  /// [args] 是命令名之后的文本,`/rerun` 消费为修改方向、`/btw` 消费为首条
+  /// 临时对话内容。
   /// 忙碌期拒绝并给出可见错误;返回一段给 UI 展示的反馈文本
   /// (null 表示无需提示)。
   Future<String?> runCommand(SlashCommand cmd, {String args = ''}) async {
@@ -36,6 +37,8 @@ abstract class ChatControllerCommands extends ChatControllerPipeline {
         return _runCompact();
       case SlashCommand.rerun:
         return _runRerun(args);
+      case SlashCommand.btw:
+        return null; // 由 Btw 层在忙碌门控之前接管(见 ChatControllerBtw.runCommand)。
     }
   }
 

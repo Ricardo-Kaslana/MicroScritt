@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:microscritt/data/character_repository.dart';
 import 'package:microscritt/data/database.dart';
 import 'package:microscritt/data/image_asset_store.dart';
+import 'package:microscritt/data/image_guide_repository.dart';
 import 'package:microscritt/data/memory_repository.dart';
 import 'package:microscritt/data/message_repository.dart';
 import 'package:microscritt/data/session_repository.dart';
@@ -105,6 +106,7 @@ void main() {
         source,
       ).upsert(sessionId, 'constant', 'gold', access: VariableAccess.readonly);
       await MemoryRepository(source).set(sessionId, '用户喜欢简洁文风');
+      await ImageGuideRepository(source).set(sessionId, '写实厚涂,冷色侧光');
       final archive = await SessionExporter(
         source,
       ).export(sessionId: sessionId);
@@ -173,6 +175,12 @@ void main() {
           target,
         ).bySession(result.sessionId)).single.content,
         '用户喜欢简洁文风',
+      );
+      expect(
+        (await ImageGuideRepository(
+          target,
+        ).bySession(result.sessionId)).single.content,
+        '写实厚涂,冷色侧光',
       );
       expect(await target.db.query('skills'), isEmpty);
       final worldbook = await target.db.query(

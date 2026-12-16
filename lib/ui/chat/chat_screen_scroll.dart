@@ -6,6 +6,9 @@ part of '../chat_screen.dart';
 
 extension _ChatScreenScrollOps on _ChatScreenState {
   void _onScroll() {
+    // 用户滚动已把视口带离底部(通知到达时 pixels 可能还没动,这里按落定后
+    // 的位置再判一次):流式期间自此挂起自动跟随。
+    if (_userScrollSeen && !_followSuspended) _suspendFollowOnUserScroll();
     // 直接写 ValueNotifier(同值赋值内部会跳过通知):滚动期间不再触发
     // 整页 setState,贴底/贴顶标记只驱动悬浮导航组那一小块重建。
     _syncScrollFlags();
@@ -33,11 +36,18 @@ extension _ChatScreenScrollOps on _ChatScreenState {
   /// 除滚动路径外,进入会话的初始定位也必须调一次:reverse 下视口本就停在
   /// offset 0(最新),**没有任何滚动发生**,`_onScroll` 不会被派发 —— 而两个
   /// 标记的初值会让「既贴顶又贴底」恒成立,悬浮导航组将永远不出现。
-  void _syncScrollFlags() {
+  ///
+  /// [refreshAnchor] 为 false 时只写两个邻域标记、不重算桌面导航的可见锚点:
+  /// 流式跟随路径每帧都会走到这里,而锚点要遍历整棵 render tree,贴着底部时
+  /// 草稿长高并不会改变可见锚点 —— 那条路径一律传 false,锚点交给
+  /// [_scheduleAnchorResync] 在帧末补一次。
+  void _syncScrollFlags({bool refreshAnchor = true}) {
     if (!_scroll.hasClients) return;
     final pos = _scroll.position;
     _nearBottom.value = pos.pixels <= 80;
     _nearTop.value = pos.pixels >= pos.maxScrollExtent - 80;
+    // 用户已把视口滚回底部:流式跟随的挂起随之解除(草稿解冻)。
+    if (_followSuspended && pos.pixels <= 1.0) _resumeFollow();
     // 桌面导航的高亮口径:直接取视口内真实可见的 user 消息。跳转落定后
     // 由 [_jumpToUserMessage] 再同步一次,确保高亮跟上的就是目标本身。
     // 布局尚未更新的一帧可能算不出锚点(null):保留上一份,避免滚动中
@@ -47,6 +57,7 @@ extension _ChatScreenScrollOps on _ChatScreenState {
     // 扫过目标上方的其它 user 消息;若让监听写回,落定瞬间卡片高亮会指错。
     // 定位成功时调用方直接把锚点设为目标;两秒高亮期内继续锁定,结束后由
     // 计时器交还真实口径(用户此刻滚动也最多滞后两秒,不会指错)。
+    if (!refreshAnchor) return;
     if (_revealRunning || _highlightMessageId != null) return;
     final visibleId = _messageListKey.currentState?.visibleUserMessageId();
     if (visibleId != null) {
@@ -162,15 +173,19 @@ extension _ChatScreenScrollOps on _ChatScreenState {
       // (idle 方向也打点:滚轮每 tick 收尾与惯性结束都会报一次 idle,
       // 同样属于"用户刚滚动过")。
       _lastUserScroll = DateTime.now();
+      _userScrollSeen = true;
       if (n.direction != ScrollDirection.idle) {
         _navRestoreTimer?.cancel();
         _navAutoHidden.value = true;
+        _suspendFollowOnUserScroll();
       }
     } else if (n is ScrollStartNotification && n.dragDetails != null) {
       if (!_userDragging) {
         _userDragging = true;
+        _userScrollSeen = true;
         _navRestoreTimer?.cancel();
         _navAutoHidden.value = true;
+        _suspendFollowOnUserScroll();
       }
     } else if (n is ScrollUpdateNotification) {
       // 滚动仍在进行(拖动/惯性的每一帧):撤销任何已武装的恢复计时,
@@ -194,7 +209,12 @@ extension _ChatScreenScrollOps on _ChatScreenState {
   }
 
   void _scrollToBottom({bool animate = true, bool force = false}) {
+    // 同一帧内多个草稿块只挂一个 postFrameCallback:流式按帧推进后每个块都
+    // 会走到这里,重复挂载只是白跑一遍贴底判定。
+    if (_followScheduled) return;
+    _followScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      _followScheduled = false;
       if (!mounted || !_scroll.hasClients) return;
       // 用户恰在此刻按下拖动:程序性贴底必须让位,同时解除初始定位的隐藏态
       // (绝不滞留在"列表不可见"的状态)。
@@ -204,6 +224,47 @@ extension _ChatScreenScrollOps on _ChatScreenState {
       }
       _takeOverScrollIntent();
       _performScrollToBottom(animate: animate, force: force);
+    });
+  }
+
+  /// 流式期间用户主动滚离底部:挂起自动跟随并冻结草稿渲染,让视口静止。
+  ///
+  /// 旧口径只有 `_nearBottom` 的 80px 邻域 + 500ms 宽限窗:小幅上滑(不足
+  /// 80px)停下后,下一个流式块仍会把视口拽回底部,读不了。挂起后跟随一律
+  /// 跳过,直到用户自己滚回底部、点「回到底部」或主动发消息。
+  ///
+  /// 静止靠**冻结草稿**而不是事后补偿像素:草稿不再长高,既有条目的几何完全
+  /// 不变,视口自然不动 —— 不发任何滚动通知,也就不会与挂起/恢复判定互相
+  /// 触发(旧实现的抖动来源,见 [_frozenDraft])。
+  void _suspendFollowOnUserScroll() {
+    if (_followSuspended) return;
+    if (!ref.read(chatControllerProvider).streaming) return;
+    if (!_scroll.hasClients || _scroll.position.pixels <= 1.0) return;
+    _followSuspended = true;
+    _frozenDraft = ref.read(chatDraftProvider);
+    _requestFollowRebuild();
+  }
+
+  /// 解除跟随挂起(用户已回到底部 / 显式点回底 / 主动发送)。
+  void _resumeFollow() {
+    if (!_followSuspended && _frozenDraft.isEmpty) return;
+    _followSuspended = false;
+    _frozenDraft = '';
+    _requestFollowRebuild();
+  }
+
+  /// 挂起/解冻会改变喂给列表的草稿(build 里读 [_frozenDraft]),必须重建一次。
+  ///
+  /// 两处调用点都在滚动通知或帧末回调里(可能正处于 layout/paint 阶段),
+  /// 直接 `setState` 会在 layout 期 markNeedsBuild 而炸;统一推到帧末,
+  /// 同一帧多次调用只重建一次。
+  void _requestFollowRebuild() {
+    if (_followRebuildScheduled || !mounted) return;
+    _followRebuildScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _followRebuildScheduled = false;
+      if (!mounted) return;
+      _rebuild(() {});
     });
   }
 
@@ -226,6 +287,8 @@ extension _ChatScreenScrollOps on _ChatScreenState {
   /// 内容怎么变它都还在底部(内容在偏移更大一侧生长,不移动 offset 0 处的内容)。
   void _performScrollToBottom({bool animate = true, bool force = false}) {
     if (!mounted) return;
+    // 显式意图(用户主动发送 / 点「回到底部」):跟随挂起与草稿冻结一并解除。
+    if (force && _followSuspended) _resumeFollow();
     if (!_scroll.hasClients) {
       // 首帧布局尚未建立滚动位置:直接解除隐藏即可 —— offset 初值本就是 0
       // (底部),不存在"落在最旧消息处"的可能。
@@ -235,7 +298,9 @@ extension _ChatScreenScrollOps on _ChatScreenState {
     }
     // 进入会话的贴底定位是唯一不经过 `_onScroll` 的定位路径(视口本就停在
     // offset 0、不产生滚动),邻域标记必须在这里补一次同步(见 _syncScrollFlags)。
-    _syncScrollFlags();
+    // 流式跟随路径每帧都会走到这里,锚点重算要遍历 render tree,交给
+    // `_scheduleAnchorResync` 帧末补一次即可。
+    _syncScrollFlags(refreshAnchor: false);
     // force 用于「用户主动发送」与「点击回到底部」这两类显式意图:不受
     // 500ms 用户滚动宽限窗影响(刚滚过就点按钮,第一次点击会被静默吞掉),
     // 但仍让位给正在按住的拖动。

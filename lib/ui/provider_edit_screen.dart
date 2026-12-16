@@ -6,12 +6,15 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:http/http.dart' as http;
 import '../models/backend_config.dart';
+import '../backend/llm_model_catalog.dart';
 import '../backend/llm_probe.dart';
 import '../data/llm_provider_repository.dart';
 import '../models/llm_provider.dart';
 import '../state/app_config_sync.dart';
 import '../state/providers.dart';
+import 'model_catalog_sheet.dart';
 import 'model_edit_sheet.dart';
 import 'common/app_sheet.dart';
 import 'common/app_snack_bar.dart';
@@ -35,7 +38,17 @@ import 'common/section_header.dart';
 ///   后端消费。
 class ProviderEditScreen extends ConsumerStatefulWidget {
   final LlmProviderConfig? existing;
-  const ProviderEditScreen({super.key, this.existing});
+
+  /// 「获取模型」探测独享的 client 工厂:生产为 null(自建并关闭),测试
+  /// 注入 MockClient 走真实「请求 → 勾选 → 导入」链路而不碰网络。
+  @visibleForTesting
+  final http.Client Function()? catalogClientFactory;
+
+  const ProviderEditScreen({
+    super.key,
+    this.existing,
+    this.catalogClientFactory,
+  });
 
   @override
   ConsumerState<ProviderEditScreen> createState() => _ProviderEditScreenState();
@@ -57,6 +70,13 @@ class _ProviderEditScreenState extends ConsumerState<ProviderEditScreen> {
   bool _probing = false;
   LlmProbeReport? _probeReport;
   String? _probeError;
+
+  /// 「获取模型」探测中:与「测试连接」互斥(两个探测都打同一端点,并发只
+  /// 会互相干扰、也防同一按钮重复提交)。
+  bool _fetchingModels = false;
+
+  /// 「获取模型」失败时的归因文案(已脱敏);成功导入后不清,留给用户对照。
+  String? _catalogError;
 
   bool get _isNew => widget.existing == null;
 
@@ -171,6 +191,58 @@ class _ProviderEditScreenState extends ConsumerState<ProviderEditScreen> {
     }
   }
 
+  /// 用**当前表单值**(含未保存的地址/密钥/请求头)拉取端点模型列表,再让
+  /// 用户勾选导入哪些。只改内存里的模型目录,与「添加模型」同一条保存路径;
+  /// 失败只在按钮下方给出归因文案,不弹窗、不阻塞编辑。
+  Future<void> _fetchModels() async {
+    if (_fetchingModels || _probing) return;
+    final baseUrl = _baseUrl.text.trim();
+    if (baseUrl.isEmpty) {
+      showAppSnack(context, '请先填写 API 地址');
+      return;
+    }
+    setState(() {
+      _fetchingModels = true;
+      _catalogError = null;
+    });
+    final LlmModelCatalogReport report;
+    try {
+      report = await LlmModelCatalog(
+        // 模型字段不参与列表请求;传一个占位值即可,不影响协议与鉴权头。
+        config: BackendConfig(
+          provider: _protocol == LlmProtocol.anthropic
+              ? BackendProvider.anthropic
+              : BackendProvider.openai,
+          baseUrl: baseUrl,
+          apiKey: _apiKey.text.trim(),
+          model: '',
+          extraHeaders: _collectHeaders(),
+        ),
+        clientFactory: widget.catalogClientFactory,
+      ).run();
+    } finally {
+      if (mounted) setState(() => _fetchingModels = false);
+    }
+    if (!mounted) return;
+    if (report.error != null) {
+      setState(() => _catalogError = report.error);
+      return;
+    }
+    final picked = await showAppSheet<List<LlmModelEntry>>(
+      context,
+      builder: (_) => ModelCatalogSheet(
+        models: report.models,
+        existingIds: {for (final m in _models) m.modelId},
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    setState(() {
+      // 是否设为当前模型由对话输入框的模型选择器决定,导入项一律不自动启用。
+      _models = [..._models, for (final m in picked) m.copyWith(isActive: false)];
+    });
+    showAppSnack(context, '已导入 ${picked.length} 个模型');
+  }
+
   Future<void> _addModel() async {
     final result = await showAppSheet<LlmModelEntry>(
       context,
@@ -273,6 +345,7 @@ class _ProviderEditScreenState extends ConsumerState<ProviderEditScreen> {
   /// 「测试连接」:使用**当前表单值**(未保存的修改也参与探测,便于保存前
   /// 验证)。
   Future<void> _runProbe() async {
+    if (_fetchingModels) return;
     final config = BackendConfig(
       provider: _protocol == LlmProtocol.anthropic
           ? BackendProvider.anthropic
@@ -436,12 +509,38 @@ class _ProviderEditScreenState extends ConsumerState<ProviderEditScreen> {
             Text('模型目录', style: Theme.of(context).textTheme.bodyLarge),
             const Spacer(),
             TextButton.icon(
+              // 用当前表单值向端点拉取可用模型,勾选后导入目录(不落库)。
+              onPressed: (_fetchingModels || _probing) ? null : _fetchModels,
+              icon: _fetchingModels
+                  ? const InlineSpinner(size: 14)
+                  : const Icon(Icons.cloud_download_outlined),
+              label: Text(_fetchingModels ? '获取中…' : '获取模型'),
+            ),
+            TextButton.icon(
               onPressed: _addModel,
               icon: const Icon(Icons.add),
               label: const Text('添加模型'),
             ),
           ],
         ),
+        Text(
+          '「获取模型」向端点请求可用模型列表(OpenAI 兼容 /models,Anthropic /v1/models)。',
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.outline,
+          ),
+        ),
+        if (_catalogError != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: SelectableText(
+              _catalogError!,
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(context).colorScheme.error,
+              ),
+            ),
+          ),
         if (_models.isEmpty)
           const EmptyState(
             compact: true,

@@ -92,3 +92,6 @@ ios/.symlinks/
 # OS metadata
 Thumbs.db
 Desktop.ini
+
+# Local tooling config (not part of the app)
+.security/

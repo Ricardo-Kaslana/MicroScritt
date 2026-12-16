@@ -3,9 +3,13 @@
 //
 // 真实 DB I/O 一律包 `tester.runAsync`;页面是懒加载 ListView,
 // 开关与保存按钮先 ensureVisible 或 scrollUntilVisible 再操作。
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:microscritt/data/database.dart';
 import 'package:microscritt/data/llm_provider_repository.dart';
 import 'package:microscritt/models/llm_provider.dart';
@@ -35,7 +39,10 @@ void main() {
         ],
       );
 
-  Widget harness(LlmProviderConfig? existing) => ProviderScope(
+  Widget harness(
+    LlmProviderConfig? existing, {
+    http.Client Function()? catalogClientFactory,
+  }) => ProviderScope(
         overrides: [databaseProvider.overrideWithValue(db)],
         child: MaterialApp(
           home: Builder(
@@ -43,7 +50,12 @@ void main() {
               body: ElevatedButton(
                 onPressed: () => Navigator.push(
                   context,
-                  MaterialPageRoute(builder: (_) => ProviderEditScreen(existing: existing)),
+                  MaterialPageRoute(
+                    builder: (_) => ProviderEditScreen(
+                      existing: existing,
+                      catalogClientFactory: catalogClientFactory,
+                    ),
+                  ),
                 ),
                 child: const Text('open'),
               ),
@@ -148,5 +160,103 @@ void main() {
     final probeButton = find.ancestor(of: find.text('开始测试'), matching: find.byWidgetPredicate((w) => w is TextButton));
     expect(probeButton, findsOneWidget);
     expect(tester.widget<TextButton>(probeButton).onPressed, isNotNull);
+  });
+
+  testWidgets('「获取模型」拉取端点列表、默认全选并只导入新模型', (tester) async {
+    await tester.runAsync(() async {
+      db = await openTestDb();
+    });
+    http.Client factory() => MockClient(
+      (req) async => http.Response(
+        jsonEncode({
+          'data': [
+            // 已在目录中的模型:弹层里置灰、不重复导入。
+            {'id': 'gpt-4o', 'object': 'model'},
+            {'id': 'gpt-4o-mini', 'object': 'model'},
+            {'id': 'o3', 'object': 'model', 'context_length': 200000},
+          ],
+        }),
+        200,
+      ),
+    );
+    await tester.pumpWidget(
+      harness(provider(), catalogClientFactory: factory),
+    );
+    await open(tester);
+
+    final fetchButton = find.ancestor(
+      of: find.text('获取模型'),
+      matching: find.byWidgetPredicate((w) => w is TextButton),
+    );
+    await tester.scrollUntilVisible(
+      fetchButton,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(fetchButton);
+      // 真实 HTTP(mock client)与 setState 都在真实异步窗口里推进。
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    });
+
+    // 弹层列出全部 3 个模型,已存在的置灰;底部按钮只统计可导入项。
+    expect(find.text('获取到的模型(3)'), findsOneWidget);
+    expect(find.text('已在目录中'), findsOneWidget);
+    expect(find.text('导入 2 个模型'), findsOneWidget);
+
+    // 取消勾选 o3 后只导入 gpt-4o-mini。
+    await tester.tap(find.text('o3'));
+    await tester.pumpAndSettle();
+    expect(find.text('导入 1 个模型'), findsOneWidget);
+    await tester.tap(find.text('导入 1 个模型'));
+    await tester.runAsync(() async {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    });
+
+    // 模型目录里新增一条(展示名回退为模型 id),未勾选的 o3 不导入。
+    await tester.scrollUntilVisible(
+      find.text('gpt-4o-mini'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(find.text('gpt-4o-mini'), findsOneWidget);
+    expect(find.text('o3'), findsNothing);
+  });
+
+  testWidgets('获取失败时给出归因文案,不打开选择弹层', (tester) async {
+    await tester.runAsync(() async {
+      db = await openTestDb();
+    });
+    await tester.pumpWidget(
+      harness(
+        provider(),
+        catalogClientFactory: () => MockClient(
+          (req) async => http.Response('{"error":{"message":"bad key"}}', 401),
+        ),
+      ),
+    );
+    await open(tester);
+
+    final fetchButton = find.ancestor(
+      of: find.text('获取模型'),
+      matching: find.byWidgetPredicate((w) => w is TextButton),
+    );
+    await tester.scrollUntilVisible(
+      fetchButton,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pump();
+    await tester.runAsync(() async {
+      await tester.tap(fetchButton);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await tester.pumpAndSettle();
+    });
+
+    expect(find.text('获取到的模型(2)'), findsNothing);
+    expect(find.textContaining('鉴权失败'), findsOneWidget);
   });
 }

@@ -54,6 +54,7 @@ import 'skills_screen.dart';
 import 'text_syntax.dart';
 import 'status_screen.dart';
 import 'user_screen.dart';
+import 'widgets/btw_panel.dart';
 import 'widgets/chat_composer.dart';
 import 'widgets/chat_empty_state.dart';
 import 'widgets/chat_session_sidebar.dart';
@@ -111,6 +112,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// 下一步建议底单是否已打开:防止同一批建议触发重复弹层。
   bool _suggestionSheetOpen = false;
 
+  /// 下一步建议是否处于最小化:底单收起但本批仍留在控制器状态里,只在输入区
+  /// 上方留一条入口,点击可重新展开;「忽略」才彻底丢弃。纯内存态,不跨会话。
+  bool _suggestionsMinimized = false;
+
+  /// 本屏会话的 load 链是否已落定(最后一次 [_load] 的 future 已返回)。
+  ///
+  /// 建议底单必须等它为真才允许弹:重进同一会话时,控制器在 load 之前仍留着
+  /// 上一轮的状态 —— 会话 id 相同,[_screenDataReady] 会误判为就绪,那批
+  /// **陈旧**建议就会被弹出来;而 load 一启动就清空批次,于是用户点「最小化」
+  /// 时入口凭空消失,点条目更会把过期建议当消息发出去。
+  bool _sessionLoaded = false;
+
+  /// load 链编号:同页内切换会话时,旧链的收尾不再翻 [_sessionLoaded]。
+  int _loadToken = 0;
+
   /// 桌面消息导航的数据源:会话内**全部** user 消息的轻量索引(id/seq/摘要)。
   ///
   /// 刻意与显示窗口分开 —— 窗口只装尾部若干行,导航卡却要覆盖整段历史;
@@ -152,6 +168,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   /// 用户主动发送后的首次新消息到达:强制贴底一次(即使此前停在上方读历史)。
   bool _followAfterSend = false;
+
+  /// 流式期间用户已主动滚离底部:自动跟随挂起,视口保持静止
+  /// (见 [_ChatScreenScrollOps._suspendFollowOnUserScroll])。
+  bool _followSuspended = false;
+
+  /// 跟随挂起期间喂给列表的**冻结草稿**。
+  ///
+  /// 挂起的目的是让视口静止,而 reverse 列表里草稿(index 0)在内容底端长高会
+  /// 把所有既有条目整体上推。旧实现靠事后 `jumpTo` 补偿像素去抵消,但
+  /// `jumpTo` 自己会派发 `UserScrollNotification(idle)` 并 `goBallistic(0)` ——
+  /// 补偿动作反过来被当成"用户滚动了",与挂起/恢复判定互相触发,表现为视口
+  /// 来回抖动。这里改成**让布局根本不变化**:挂起期间列表继续收到草稿 provider
+  /// 的新值,但只渲染挂起那一刻的文本,条目高度恒定 → 视口纹丝不动,零补偿、
+  /// 零通知。用户滚回底部 / 点回到底部 / 主动发送时解冻,一次到位显示全文。
+  String _frozenDraft = '';
+
+  /// 本页是否发生过用户主导的滚动(拖动/惯性/滚轮)。
+  bool _userScrollSeen = false;
+
+  /// 同一帧内只挂一个贴底跟随的 postFrameCallback。
+  bool _followScheduled = false;
+
+  /// 挂起/解冻触发的帧末重建去重标记(见 `_requestFollowRebuild`)。
+  bool _followRebuildScheduled = false;
 
   /// 搜索/导航卡定位进行中。定位会 jumpTo 历史位置,`_syncScrollFlags` 随即
   /// 把 `_nearBottom` 翻回 true;若此时恰好有一批条数变化(扩窗/提前分页)
@@ -322,12 +362,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   /// 载入当前会话(上下文/记忆/消息)。initState 首次调用;若同一 ChatScreen
   /// 因导航复用而被改写成另一个 sessionId,didUpdateWidget 也会重新载入,
   /// 避免上下文与记忆停留在上一个会话。
+  ///
+  /// 链尾翻 [_sessionLoaded]:建议底单只在 load 落定后才允许弹,重进同一会话
+  /// 时控制器里残留的上一轮批次(会话 id 相同,其它就绪判定都会误判)绝不外泄。
   void _load() {
-    Future.microtask(
-      () => ref
-          .read(chatControllerProvider.notifier)
-          .load(sessionId: widget.sessionId, character: _character),
-    );
+    final token = ++_loadToken;
+    _sessionLoaded = false;
+    Future.microtask(() async {
+      try {
+        await ref
+            .read(chatControllerProvider.notifier)
+            .load(sessionId: widget.sessionId, character: _character);
+      } finally {
+        if (mounted && token == _loadToken) {
+          setState(() => _sessionLoaded = true);
+        }
+      }
+    });
   }
 
   /// 重查桌面消息导航的全量 user 消息索引。查询失败静默保留上一份:导航卡
@@ -403,6 +454,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       _lastCount = -1;
       _nearBottom.value = true;
       _nearTop.value = false;
+      // 流式跟随挂起与草稿冻结都是本会话的滚动状态,换会话一律复位。
+      _resumeFollow();
+      _userScrollSeen = false;
       // 新会话尚未定位;若上个会话的初始定位收敛链还挂在 postFrame 上,先
       // 解除隐藏态 —— 切换窗口内暂存的旧转录由 build 里的判定重新隐藏,
       // 新会话数据就位后再走一轮完整的初始定位。
@@ -546,48 +600,74 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
-  /// 处理一批新建议:只在当前会话页可见时自动弹底单;切页/换会话/未就绪
-  /// 一律视为忽略并丢弃本批(纯内存态,不排队补弹)。
+  /// 处理一批新建议:新批到达即撤掉上一次的最小化态并尝试自动弹底单;展示
+  /// 时机统一由 [_presentSuggestions] 判定(纯内存态,不落库、不跨会话)。
   void _onNextSuggestions(List<String> suggestions) {
-    if (_suggestionSheetOpen || suggestions.isEmpty) return;
-    if (!mounted ||
-        !_screenDataReady ||
+    if (suggestions.isEmpty) return;
+    if (_suggestionsMinimized) setState(() => _suggestionsMinimized = false);
+    _presentSuggestions();
+  }
+
+  /// 尝试弹出建议底单。批次留在控制器状态里(不落库),所以:
+  /// - load 链未落定(重进会话的首帧):不弹也不丢,load 自己会清掉上一轮批次;
+  /// - 会话未就绪/已换会话:直接丢弃本批;
+  /// - 本页不是当前路由(如正在状态面板):**保留**本批,由 build 在路由重新
+  ///   成为当前后补弹 —— 之前这里直接丢弃,导致后台维护期间切去状态面板、
+  ///   回来就再也看不到这批建议;
+  /// - 已最小化或底单在开:不重复弹。
+  void _presentSuggestions() {
+    if (_suggestionSheetOpen ||
+        _suggestionsMinimized ||
+        !mounted ||
+        !_sessionLoaded) {
+      return;
+    }
+    final suggestions = ref.read(chatControllerProvider).nextSuggestions;
+    if (suggestions.isEmpty) return;
+    if (!_screenDataReady ||
         ref.read(chatControllerProvider).sessionId != widget.sessionId) {
       _discardSuggestions();
       return;
     }
     final route = ModalRoute.of(context);
-    if (route != null && !route.isCurrent) {
-      _discardSuggestions();
-      return;
-    }
+    if (route != null && !route.isCurrent) return;
     _suggestionSheetOpen = true;
     final batch = List<String>.of(suggestions);
-    final controller = ref.read(chatControllerProvider.notifier);
     Future<void>.microtask(() async {
-      // 先清状态再展示:底单关闭/忽略时不残留,也避免 rebuild 重复弹。
-      controller.dismissNextSuggestions();
       try {
         if (!mounted) return;
-        final selected = await showAppSheet<String>(
+        final choice = await showAppSheet<_SuggestionChoice>(
           context,
           builder: (_) => _NextSuggestionsSheet(suggestions: batch),
         );
-        if (!mounted || selected == null) return;
+        if (!mounted) return;
+        // 下滑/点遮罩等隐式关闭返回 null:按最小化处理,防止手滑丢整批;
+        // 只有显式「忽略」才彻底丢弃。
+        if (choice == null || choice.minimized) {
+          setState(() => _suggestionsMinimized = true);
+          return;
+        }
+        if (choice.dismissed) {
+          _discardSuggestions();
+          return;
+        }
+        _discardSuggestions();
         if (ref.read(chatControllerProvider).sessionId != widget.sessionId) {
           return;
         }
-        _sendSuggestion(selected);
+        _sendSuggestion(choice.selected!);
       } finally {
         _suggestionSheetOpen = false;
       }
     });
   }
 
+  /// 彻底关闭:丢弃本批(纯内存,下次后台轮重新生成)并撤掉最小化入口。
   void _discardSuggestions() {
     Future<void>.microtask(() {
       if (!mounted) return;
       ref.read(chatControllerProvider.notifier).dismissNextSuggestions();
+      if (_suggestionsMinimized) setState(() => _suggestionsMinimized = false);
     });
   }
 
@@ -748,6 +828,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // 会话的转录,sessionId 为旧值或 null。
     final loadedHere = chat.sessionId == widget.sessionId;
     _screenDataReady = loadedHere;
+    // 路由重新成为当前(从状态面板等页面返回)时本页会因该依赖重建:此时把
+    // 仍留在控制器状态里的建议批补弹一次,不再因为「当时不在本页」而丢弃。
+    // load 未落定时一律不弹:那批建议属于上一轮进入,见 [_sessionLoaded]。
+    final routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (_sessionLoaded &&
+        routeIsCurrent &&
+        !_suggestionSheetOpen &&
+        !_suggestionsMinimized &&
+        chat.nextSuggestions.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _presentSuggestions();
+      });
+    }
     // 桌面消息导航的 user 索引:进入会话查一次全量历史(不受显示窗口裁剪),
     // 之后随消息实例变化用窗口数据同步合并。窗口之外的历史行 UI 不能编辑/
     // 删除(多选与操作排只覆盖已加载窗口),因此无需每次消息落库都重查 DB;
@@ -813,12 +906,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       // 用户主动发送带来的首个新条目:无条件跟随一次(force 绕过滚动宽限窗)。
       final fromSend = _followAfterSend;
       _followAfterSend = false;
+      if (fromSend && _followSuspended) _resumeFollow();
       // 「回到顶部」逐页取旧期间不跟随:前拼旧页会让 count 连跳,而视口未动、
       // `_nearBottom` 滞留 true,跟随会把用户拽回底部并与循环末尾的 jumpTo(0)
       // 竞争(回顶永远到不了顶)。
       if (loadedHere &&
           _positioned &&
           (_nearBottom.value || fromSend) &&
+          !_followSuspended &&
           !_userDragging &&
           !_autoTopRunning.value &&
           !_revealRunning) {
@@ -831,11 +926,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     // 流式草稿在独立 provider(不驱动整页重建),经 listen 跟随:
     // 每个草稿块只触发这条回调(贴底时滚动一下),页面 build 不再陪跑。
     ref.listen<String>(chatDraftProvider, (_, _) {
-      if (_screenDataReady &&
-          _positioned &&
-          _nearBottom.value &&
-          !_userDragging &&
-          !_revealRunning) {
+      if (!_screenDataReady || !_positioned || _revealRunning) return;
+      // 用户已主动滚离底部:不跟随。视口静止由冻结草稿保证(见 _frozenDraft),
+      // 这里什么都不用做 —— 不发滚动通知,就不会与挂起判定互相触发。
+      if (_followSuspended) return;
+      if (_nearBottom.value && !_userDragging) {
         _scrollToBottom(animate: !ref.read(chatControllerProvider).streaming);
       }
     });
@@ -851,8 +946,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       });
     });
 
-    // 后台 Agentic 下一步建议:仅当前聊天页可见时自动弹底单;切页/换会话/
-    // 未就绪一律视为忽略并丢弃本批(纯内存态,不排队补弹)。
+    // 后台 Agentic 下一步建议:新批到达即自动弹底单;本页被其它路由盖住时
+    // 保留本批(纯内存态),回到本页后由 build 补弹,而不是像以前那样丢弃。
     ref.listen(chatControllerProvider, (previous, next) {
       if (next.nextSuggestions.isEmpty) return;
       if (identical(previous?.nextSuggestions, next.nextSuggestions)) return;
@@ -1161,7 +1256,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                     },
                                   )
                                 : const SizedBox.shrink(),
-                            draft: listRef.watch(chatDraftProvider),
+                            // 跟随挂起期间喂冻结草稿:草稿不再长高,既有条目几何
+                            // 不变,视口自然静止(不必事后补偿像素,见 _frozenDraft)。
+                            draft: _followSuspended
+                                ? _frozenDraft
+                                : listRef.watch(chatDraftProvider),
                             streaming: chat.streaming,
                             controller: _scroll,
                             canLoadOlder: chat.canLoadOlder,
@@ -1263,6 +1362,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                               onScrollToNextMessage: _scrollToNextMessage,
                               onScrollToBottom: () => _scrollToBottom(force: true),
                             ),
+                    // 最小化的下一步建议短条(移动端):浮在最后几条气泡之上,
+                    // 不占消息区高度(不顶开气泡);横向按输入卡同缘对齐,不超出
+                    // 输入框边缘。桌面端改挂输入卡底栏,见下方 ChatComposer 的
+                    // desktopFooterAction。
+                    if (!desktopPlatform &&
+                        _suggestionsMinimized &&
+                        chat.nextSuggestions.isNotEmpty)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 10,
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxWidth: chatColumnMaxWidth(
+                                MediaQuery.sizeOf(context).width,
+                              ),
+                            ),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: kComposerEdgeInset,
+                              ),
+                              child: _MinimizedSuggestionsBar(
+                                count: chat.nextSuggestions.length,
+                                onExpand: () => setState(
+                                  () => _suggestionsMinimized = false,
+                                ),
+                                onDismiss: _discardSuggestions,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -1289,9 +1421,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   },
                 )
               else ...[
+                // /btw 临时对话面板:非模态,浮在输入区上方 —— 主输入区照常
+                // 可用,临时对话与主写流式/后台维护并行。
+                if (chat.btwOpen)
+                  BtwPanel(
+                    turns: chat.btwTurns,
+                    streaming: chat.btwStreaming,
+                    error: chat.btwError,
+                    onSend: (text) => ref
+                        .read(chatControllerProvider.notifier)
+                        .trySendBtw(text),
+                    onStop: () => ref
+                        .read(chatControllerProvider.notifier)
+                        .interruptBtw(),
+                    onClear: () => ref
+                        .read(chatControllerProvider.notifier)
+                        .clearBtw(),
+                    onClose: () => ref
+                        .read(chatControllerProvider.notifier)
+                        .closeBtw(),
+                  ),
                 // 底部输入区(命令行 + 输入卡 + 工具底栏)整体见 ChatComposer。
                 ChatComposer(
                   interruptible: chat.streaming || chat.busyCommand != null,
+                  // /btw 必须能在主写流式/压缩期间发起:忙碌期发送键与 Enter
+                  // 对该命令仍走发送而不是中断。
+                  busySafeCommand: (text) =>
+                      slashCommandFromText(text) == SlashCommand.btw,
                   suggestions: _slashSuggestions,
                   inputController: _input,
                   inputFocusNode: _inputFocus,
@@ -1307,6 +1463,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                   onInsertCommand: _insertCommand,
                   onSend: _send,
                   submitOnEnter: desktopPlatform,
+                  // 桌面端最小化的下一步建议入口挂在输入卡底栏(移动端由消息区
+                  // 上方的悬浮短条承载,见 build 里的 Positioned)。
+                  desktopFooterAction:
+                      _suggestionsMinimized && chat.nextSuggestions.isNotEmpty
+                      ? _MinimizedSuggestionsChip(
+                          count: chat.nextSuggestions.length,
+                          onExpand: () => setState(
+                            () => _suggestionsMinimized = false,
+                          ),
+                          onDismiss: _discardSuggestions,
+                        )
+                      : null,
                   onInterrupt: () =>
                       ref.read(chatControllerProvider.notifier).interrupt(),
                 ),
@@ -1393,8 +1561,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 }
 
+/// 下一步建议底单的结果:点某条即发送 / 最小化保留本批 / 显式「忽略」彻底丢弃。
+///
+/// 底单返回 null 表示**隐式关闭**(下滑、点遮罩):调用方按最小化处理,避免
+/// 手滑把整批建议丢掉;只有显式「忽略」才彻底丢弃。
+class _SuggestionChoice {
+  final String? selected;
+  final bool minimized;
+  final bool dismissed;
+
+  const _SuggestionChoice.send(String text)
+    : selected = text,
+      minimized = false,
+      dismissed = false;
+
+  const _SuggestionChoice.minimize()
+    : selected = null,
+      minimized = true,
+      dismissed = false;
+
+  const _SuggestionChoice.dismiss()
+    : selected = null,
+      minimized = false,
+      dismissed = true;
+}
+
 /// Agentic 后台的下一步建议底单:每行一条用户口吻的完整发言,点击即发送;
-/// 关闭/下滑/点「忽略」都返回 null,由调用方丢弃整批。
+/// 「最小化」与下滑/点遮罩只收起底单、本批保留在输入区上方的入口条里;
+/// 「忽略」才彻底丢弃整批。
 class _NextSuggestionsSheet extends StatelessWidget {
   final List<String> suggestions;
   const _NextSuggestionsSheet({required this.suggestions});
@@ -1409,7 +1603,19 @@ class _NextSuggestionsSheet extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SheetHeader(title: '下一步建议', closeLabel: '忽略'),
+          SheetHeader(
+            title: '下一步建议',
+            closeLabel: '忽略',
+            onClose: () =>
+                Navigator.pop(context, const _SuggestionChoice.dismiss()),
+            actions: [
+              TextButton(
+                onPressed: () =>
+                    Navigator.pop(context, const _SuggestionChoice.minimize()),
+                child: const Text('最小化'),
+              ),
+            ],
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
             child: Text(
@@ -1429,7 +1635,8 @@ class _NextSuggestionsSheet extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(12),
-                    onTap: () => Navigator.pop(context, suggestion),
+                    onTap: () =>
+                        Navigator.pop(context, _SuggestionChoice.send(suggestion)),
                     child: Padding(
                       padding: const EdgeInsets.fromLTRB(14, 12, 12, 12),
                       child: Row(
@@ -1453,10 +1660,151 @@ class _NextSuggestionsSheet extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           TextButton(
-            onPressed: () => Navigator.pop(context),
+            onPressed: () =>
+                Navigator.pop(context, const _SuggestionChoice.dismiss()),
             child: const Text('忽略本批建议'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 最小化后的下一步建议短条(移动端):浮在气泡之上、贴输入卡左缘的内容宽
+/// 胶囊,整条点击重新展开底单,叉号彻底丢弃本批。
+///
+/// 由消息区 Stack 的 [Positioned] 承载(不占布局高度),横向按
+/// [kComposerEdgeInset] 与 [chatColumnMaxWidth] 与输入卡同缘对齐。
+class _MinimizedSuggestionsBar extends StatelessWidget {
+  final int count;
+  final VoidCallback onExpand;
+  final VoidCallback onDismiss;
+
+  const _MinimizedSuggestionsBar({
+    required this.count,
+    required this.onExpand,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: Material(
+        // 浮在气泡上:略带投影把短条与下面的气泡分开,底色保持不透明以保证可读。
+        color: scheme.surfaceContainerHighest,
+        elevation: 3,
+        shadowColor: Colors.black.withValues(alpha: 0.22),
+        borderRadius: BorderRadius.circular(16),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: onExpand,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.lightbulb_outline, size: 16, color: scheme.primary),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    '下一步建议 · $count 条',
+                    style: text.labelMedium,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  tooltip: '忽略本批建议',
+                  icon: const Icon(Icons.close, size: 16),
+                  padding: EdgeInsets.zero,
+                  visualDensity: VisualDensity.compact,
+                  constraints: const BoxConstraints.tightFor(
+                    width: 28,
+                    height: 28,
+                  ),
+                  onPressed: onDismiss,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 最小化后的下一步建议入口(桌面端):嵌在输入卡底栏左半,与「模型 | 推理」
+/// 胶囊同一套扁平样式(同高 32、同底色、同发丝边),整条点击重新展开底单,
+/// 叉号彻底丢弃本批。
+///
+/// 由 [ChatComposer.desktopFooterAction] 承载,只占底栏一行宽度,不浮到气泡
+/// 上;文案过长时省略,不给右侧圆环/发送键挤出空间。
+class _MinimizedSuggestionsChip extends StatelessWidget {
+  final int count;
+  final VoidCallback onExpand;
+  final VoidCallback onDismiss;
+
+  const _MinimizedSuggestionsChip({
+    required this.count,
+    required this.onExpand,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 200),
+      child: SizedBox(
+        height: 32,
+        child: Material(
+          color: scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          shape: StadiumBorder(
+            side: BorderSide(
+              color: scheme.outlineVariant.withValues(alpha: 0.35),
+              width: 0.5,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onExpand,
+            hoverColor: scheme.primary.withValues(alpha: 0.06),
+            highlightColor: scheme.primary.withValues(alpha: 0.09),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 2, 0),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.lightbulb_outline, size: 16, color: scheme.primary),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      '下一步建议 · $count 条',
+                      style: text.labelMedium,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: '忽略本批建议',
+                    icon: const Icon(Icons.close, size: 15),
+                    padding: EdgeInsets.zero,
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints.tightFor(
+                      width: 26,
+                      height: 26,
+                    ),
+                    onPressed: onDismiss,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

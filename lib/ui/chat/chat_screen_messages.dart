@@ -168,6 +168,8 @@ extension _ChatScreenMessageOps on _ChatScreenState {
         await _regenerateImage(m);
       case MessageAction.reviseImagePrompt:
         await _reviseImagePrompt(m);
+      case MessageAction.viewImagePrompt:
+        await _showImagePrompt(m);
     }
   }
 
@@ -225,6 +227,59 @@ extension _ChatScreenMessageOps on _ChatScreenState {
     _islandHub.push(
       error ?? '图片已重新生成',
       tone: error == null ? IslandTone.success : IslandTone.danger,
+    );
+  }
+
+  /// 只读查看某张图片落库的原始生图描述(`image_prompt`)。
+  ///
+  /// 描述可能很长,底单内可滚动并可选中复制;纯显示,不进上下文、不改库。
+  Future<void> _showImagePrompt(Message m) async {
+    final prompt = m.imagePrompt?.trim() ?? '';
+    if (prompt.isEmpty) {
+      showAppSnack(context, '这条消息没有保留图片提示词');
+      return;
+    }
+    await showAppSheet<void>(
+      context,
+      isScrollControlled: false,
+      builder: (ctx) {
+        final scheme = Theme.of(ctx).colorScheme;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SheetHeader(
+                title: '图片提示词',
+                actions: [
+                  IconButton(
+                    tooltip: '复制',
+                    icon: const Icon(Icons.copy_outlined, size: 20),
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: prompt));
+                      if (mounted) showAppSnack(context, '已复制到剪贴板');
+                    },
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    prompt,
+                    style: TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -355,6 +410,13 @@ extension _ChatScreenMessageOps on _ChatScreenState {
             value: MessageAction.reviseImagePrompt,
             label: '按要求重新生成',
             icon: Icons.auto_fix_high,
+          ),
+        // 只读查看落库的原始描述:与重绘动作同条件(有图且留有描述)。
+        if (m.hasVisualImage && (m.imagePrompt?.trim().isNotEmpty ?? false))
+          const MenuAction(
+            value: MessageAction.viewImagePrompt,
+            label: '查看图片提示词',
+            icon: Icons.text_snippet_outlined,
           ),
         if (isUser && hasText)
           const MenuAction(

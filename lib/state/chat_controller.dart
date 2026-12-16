@@ -27,6 +27,7 @@ import '../engine/hook_runtime.dart';
 import '../engine/orchestrator.dart';
 import '../models/character_card.dart';
 import '../models/backend_config.dart';
+import '../models/chat_message.dart';
 import '../models/context_snapshot.dart';
 import '../models/hook.dart';
 import '../models/image_result.dart';
@@ -52,6 +53,7 @@ part 'chat_controller_pipeline.dart';
 part 'chat_controller_commands.dart';
 part 'chat_controller_session.dart';
 part 'chat_controller_background.dart';
+part 'chat_controller_btw.dart';
 
 /// 单图提示词改写已产出建议、等待用户确认重绘时的状态摘要。第二步只在它
 /// 仍是最新摘要时替换为完成文案,避免覆盖期间启动的后台维护摘要。
@@ -96,6 +98,11 @@ abstract class ChatControllerBase extends Notifier<ChatState> {
 
   /// 后台侧(自动维护与记忆/指导主动轮,彼此串行)当前轮的中断令牌。
   InterruptToken _backgroundToken = InterruptToken();
+
+  /// `/btw` 临时对话当前轮的中断令牌:第三槽位,只服务本支线 —— 临时对话
+  /// 必须能与主写流式、后台维护并行在飞,故既不共用 [_mainToken] 也不共用
+  /// [_backgroundToken];[interrupt] 的全局停止同样不动它(面板自带停止键)。
+  InterruptToken _btwToken = InterruptToken();
 
   /// 备用模型一键切换的目标:主写失败且错误属于"换模型可能有用"的三类
   /// (contentFlag/quota/gatewayPolicy)、当前 provider 还有其它模型时,由
@@ -192,6 +199,10 @@ abstract class ChatControllerBase extends Notifier<ChatState> {
 
   /// 使后台任务整体失效(会话切换/历史改写):递增代数并取消令牌,清空
   /// 游标、待处理标志与 `/rerun` 记录;正在跑的后台轮因归属校验失败而丢弃结果。
+  ///
+  /// **不清理下一步建议**:建议批是纯内存的用户待选输入,删/撤销消息、编辑
+  /// 文本都只是同一会话内的局部改写,不代表用户不要这批建议;清掉会让最小化
+  /// 后的入口条凭空消失。切会话时 `load` 整体重建 state,自然丢弃上一会话批次。
   void _invalidateBackground() {
     _backgroundEpoch++;
     _backgroundToken.cancel();
@@ -212,16 +223,11 @@ abstract class ChatControllerBase extends Notifier<ChatState> {
     _lastMaintenanceImages = const [];
     _activeImageRecord = null;
     _backgroundImageTask = null;
-    if (ref.mounted) {
-      if (state.backgroundStatus == BackgroundStatus.running) {
-        state = state.copyWith(
-          backgroundStatus: BackgroundStatus.interrupted,
-          backgroundSummary: '后台维护已中断',
-          nextSuggestions: const [],
-        );
-      } else if (state.nextSuggestions.isNotEmpty) {
-        state = state.copyWith(nextSuggestions: const []);
-      }
+    if (ref.mounted && state.backgroundStatus == BackgroundStatus.running) {
+      state = state.copyWith(
+        backgroundStatus: BackgroundStatus.interrupted,
+        backgroundSummary: '后台维护已中断',
+      );
     }
   }
 
@@ -232,6 +238,21 @@ abstract class ChatControllerBase extends Notifier<ChatState> {
       state.sessionId == sessionId &&
       _backgroundEpoch == epoch &&
       identical(_backgroundToken, token);
+
+  /// 使 `/btw` 临时对话整体失效(会话切换/彻底关闭):取消在飞流、丢弃内存
+  /// 转录并收起面板。转录从不落库,这里只需清内存态。
+  void _invalidateBtw() {
+    _btwToken.cancel();
+    _btwToken = InterruptToken();
+    if (!ref.mounted) return;
+    ref.read(btwDraftProvider.notifier).set('');
+    state = state.copyWith(
+      btwOpen: false,
+      btwTurns: const [],
+      btwStreaming: false,
+      btwError: null,
+    );
+  }
 
   /// 主写/上下文写点的归属判定:会话与代次一致才允许写 UI 状态、触发后台。
   /// 切换会话时 [load] 递增代数并取消主写令牌,在飞轮随后据此丢弃结果;
@@ -373,15 +394,18 @@ abstract class ChatControllerBase extends Notifier<ChatState> {
 }
 
 /// 聊天页控制器:继承链 Base(共享字段)→ Context(组装)→ Session(会话)
-/// → Background(后台)→ Pipeline(发送)→ Commands(命令) —— 每层只依赖更早
-/// 的层,方法组间的互调方向与依赖顺序一致;同库 part 让全链共享私有字段。
-class ChatController extends ChatControllerCommands {
-  /// 创建空状态;容器销毁时取消主写与后台的中断令牌,避免在飞轮继续写状态。
+/// → Background(后台)→ Pipeline(发送)→ Commands(命令)→ Btw(临时对话)
+/// —— 每层只依赖更早的层,方法组间的互调方向与依赖顺序一致;同库 part 让
+/// 全链共享私有字段。
+class ChatController extends ChatControllerBtw {
+  /// 创建空状态;容器销毁时取消主写、后台与临时对话的中断令牌,避免在飞轮
+  /// 继续写状态。
   @override
   ChatState build() {
     ref.onDispose(() {
       _mainToken.cancel();
       _backgroundToken.cancel();
+      _btwToken.cancel();
     });
     return const ChatState();
   }

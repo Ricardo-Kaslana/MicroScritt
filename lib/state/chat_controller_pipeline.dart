@@ -1166,37 +1166,71 @@ abstract class ChatControllerPipeline extends ChatControllerBackground {
 
       final buffer = StringBuffer();
       var inTok = 0, outTok = 0, cachedTok = 0;
-      Timer? throttleTimer;
-      var lastFlushMs = 0;
-      const throttleIntervalMs = 40; // 约 25FPS 节流刷新,兼顾视觉平滑度并避免高频渲染导致移动端卡顿
+      // 草稿按「固定节拍 + 固定速率」推进:buffer 是已收到的完整正文,shown 是
+      // 已揭示给 UI 的前缀,pending 是已收到但尚未揭示的尾巴。
+      //
+      // 早先按「每拍揭示 max(剩余/3, 24 字)」实现,实测对典型 SSE 块(2–24 字)
+      // 完全不生效:块一到就被整块吐完,一拍一块、零摊开 —— 上游吐字本来就慢时
+      // 没有任何东西可摊。真正让视觉卡顿的是**块大小不均**(几个字到上百字),
+      // 那要靠限制**每拍揭示字数**来抹平,而不是按剩余量比例给预算。
+      //
+      // 现在每拍(16ms,约 60FPS)最多揭示 [maxRevealChars] 字:小回复照样一拍
+      // 吐完(零额外延迟),突发大块被摊到连续多帧匀速推进。流结束/中断/出错
+      // 仍全量 flush,落库语义不变。
+      var shown = '';
+      var pending = '';
+      Timer? tickTimer;
+      const tickIntervalMs = 16;
+      const maxRevealChars = 12;
       // 本轮失败的稳定分类(备用模型建议判据)。
       UpstreamErrorKind? failureKind;
 
-      void flushDraft() {
-        if (!owns() || token.cancelled) return;
+      void cancelTick() {
+        tickTimer?.cancel();
+        tickTimer = null;
+      }
+
+      /// 揭示一拍的字数预算;仍有剩余则由调用方续拍。
+      void revealDraft() {
+        if (pending.isEmpty || !owns() || token.cancelled) return;
+        final take = pending.length < maxRevealChars
+            ? pending.length
+            : maxRevealChars;
+        shown = shown + pending.substring(0, take);
+        pending = pending.substring(take);
         // 只写独立 draft provider,不再触碰 ChatState —— 这是流式期间唯一的
         // 高频写,拆出后整页 watch 不会被拖着重建。
-        _setDraft(buffer.toString());
-        lastFlushMs = DateTime.now().millisecondsSinceEpoch;
+        _setDraft(shown);
+      }
+
+      void scheduleTick() {
+        if (tickTimer != null) return;
+        // 固定节拍:不按「距上次 flush 多久」补偿,否则一次卡顿后会把积压
+        // 一次性吐出来,又回到按块跳的观感。
+        tickTimer = Timer(const Duration(milliseconds: tickIntervalMs), () {
+          tickTimer = null;
+          revealDraft();
+          if (pending.isNotEmpty) scheduleTick();
+        });
+      }
+
+      /// 全量 flush:流结束/取消/出错收尾用。
+      void flushDraft() {
+        cancelTick();
+        if (!owns() || token.cancelled) return;
+        pending = '';
+        shown = buffer.toString();
+        _setDraft(shown);
       }
 
       void onTextDelta(String text) {
         buffer.write(text);
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final elapsed = now - lastFlushMs;
-        if (elapsed >= throttleIntervalMs) {
-          throttleTimer?.cancel();
-          throttleTimer = null;
-          flushDraft();
-        } else {
-          throttleTimer ??= Timer(
-            Duration(milliseconds: throttleIntervalMs - elapsed),
-            () {
-              throttleTimer = null;
-              flushDraft();
-            },
-          );
+        pending = pending + text;
+        if (tickTimer == null) {
+          // 首块立即揭示一次(不让人等一个节拍),之后统一按节拍推进。
+          revealDraft();
         }
+        if (pending.isNotEmpty) scheduleTick();
       }
 
       try {
@@ -1218,8 +1252,7 @@ abstract class ChatControllerPipeline extends ChatControllerBackground {
                     outTok += usage.outputTokens;
                     cachedTok += usage.cachedInputTokens;
                   case ErrorEvent(:final message, :final kind):
-                    throttleTimer?.cancel();
-                    throttleTimer = null;
+                    cancelTick();
                     failureKind ??= kind;
                     if (owns()) state = state.copyWith(error: message);
                   case ToolCallsEvent():
@@ -1229,8 +1262,7 @@ abstract class ChatControllerPipeline extends ChatControllerBackground {
                 }
               },
               onError: (Object e) {
-                throttleTimer?.cancel();
-                throttleTimer = null;
+                cancelTick();
                 // 传输层异常(断网/DNS/TLS):与 SSE ErrorEvent 一样落到 state.error
                 // 由灵岛展示。此前这里只暂存异常再上抛,而 send/_sendPipeline/
                 // _generateReply 全链路无 catch —— 用户看不到任何提示(打字指示器
@@ -1241,18 +1273,16 @@ abstract class ChatControllerPipeline extends ChatControllerBackground {
                 finished.complete();
               },
               onDone: () {
-                throttleTimer?.cancel();
-                throttleTimer = null;
                 flushDraft();
                 finished.complete();
               },
               cancelOnError: true,
             );
         await Future.any([finished.future, token.whenCancelled]);
-        throttleTimer?.cancel();
-        throttleTimer = null;
         if (!token.cancelled) {
           flushDraft();
+        } else {
+          cancelTick();
         }
         // 取消订阅但**不等待其完成**:后端流是 async* 生成器,零事件期正停在
         // `await client.send()`(首字节未到)—— Dart 的取消 Future 要等生成器
@@ -1264,8 +1294,7 @@ abstract class ChatControllerPipeline extends ChatControllerBackground {
         // 裸抛 = 无提示 + unhandled exception);buffer 里的部分草稿继续走
         // 正常的 hook/落库流程 —— 已生成的内容不因断网丢失。
       } finally {
-        throttleTimer?.cancel();
-        throttleTimer = null;
+        cancelTick();
         if (owns()) state = state.copyWith(streaming: false);
       }
       if (!owns()) return;

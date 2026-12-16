@@ -1,6 +1,6 @@
 /// 会话归档 writer:默认写出 version 5 的 ZIP STORE `.msarc`。
 ///
-/// `meta.json` 保存会话、角色、变量与记忆;`messages.ndjson` 逐行保存消息;
+/// `meta.json` 保存会话、角色、变量、记忆与生图指导;`messages.ndjson` 逐行保存消息;
 /// 所有本地图片以 `assets/<sha256>` 去重写入。图片原图与归档输出均按块流动,
 /// 只有角色卡协议要求补回的头像会在导出边界单张读入并转 base64。
 library;
@@ -12,6 +12,7 @@ import 'dart:typed_data';
 import '../data/character_repository.dart';
 import '../data/database.dart';
 import '../data/image_asset_store.dart';
+import '../data/image_guide_repository.dart';
 import '../data/memory_repository.dart';
 import '../data/message_repository.dart';
 import '../data/session_repository.dart';
@@ -124,7 +125,7 @@ class SessionArchiveWriter {
     if (messages.length > SessionArchiveLimits.maxMessages) {
       throw const FormatException('会话消息条数超过 2,000,000 上限,无法导出');
     }
-    final (character, worldbook, variables, memories) = await (
+    final (character, worldbook, variables, memories, imageGuides) = await (
       session == null
           ? Future.value(null)
           : CharacterRepository(db).get(session.characterId),
@@ -133,6 +134,7 @@ class SessionArchiveWriter {
           : WorldbookRepository(db).byCharacter(session.characterId),
       VariableRepository(db).snapshot(sessionId),
       MemoryRepository(db).bySession(sessionId),
+      ImageGuideRepository(db).bySession(sessionId),
     ).wait;
 
     // 部分导出不保留压缩摘要关系:摘要行未选中时保留 is_compacted 会让导入
@@ -179,11 +181,12 @@ class SessionArchiveWriter {
           entry.key: entry.value.name,
       },
       'memory': memories.isEmpty ? null : memories.last.content,
+      'imageGuide': imageGuides.isEmpty ? null : imageGuides.first.content,
     };
     final metaBytes = utf8.encode(jsonEncode(meta));
     if (metaBytes.length > maxMetaBytes) {
       throw FormatException(
-        '导出元数据(角色卡/世界书/变量/记忆)超过 ${maxMetaBytes ~/ (1024 * 1024)}MiB 上限,'
+        '导出元数据(角色卡/世界书/变量/记忆/生图指导)超过 ${maxMetaBytes ~/ (1024 * 1024)}MiB 上限,'
         '导入端将拒绝该归档;请精简角色卡或世界书后重试',
       );
     }

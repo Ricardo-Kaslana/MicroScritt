@@ -1,6 +1,6 @@
 # MicroScritt 架构与开发说明
 
-> 更新:2026-11-22 · 版本 **2.3.4+7** · schema **v75(单一基线)** · `flutter analyze` 零告警
+> 更新:2026-12-16 · 版本 **2.3.6+9** · schema **v75(单一基线)** · `flutter analyze` 零告警
 >
 > 本文档描述当前架构、核心不变量与已知局限。变更记录见 `CHANGELOG.md`;面向 AI 编码代理的速查见 `AGENTS.md`。若本文与代码不一致,**以代码为准**。
 
@@ -13,7 +13,7 @@
 ```
 lib/
 ├── data/        # sqflite 持久化 + repository(schema v75 单一基线,22 张表;database.dart 主文件 + schema/seeds 两个 part 文件;旧版本库启动时自动归档重建;桌面端数据根固定 ~/.microscritt(models/DataRoot),首启自动从 Documents 搬迁;app_config_file.dart 维护同目录的 microscritt-config.json(v2:用户名/LLM/生图 provider/插件/画风,单事务导入 + dirty 标记),ui_prefs_file.dart 维护同目录的 ui-prefs.json:UI 偏好独立小文件、坏文件 fail-safe;card_studio_draft_file.dart 按目标维护同目录的 card-studio-draft-<id|new>.json:制卡草稿自动保存/恢复,原子写 + 串行队列 + 坏文件回落)
-├── backend/     # LlmBackend 抽象(OpenAI/Anthropic + SSE + 原生工具调用 tool_calls/tool_use,provider 级「官方 OpenAI 参数风格」开关)+ 上游契约层(UpstreamErrorKind 七类错误分类 + LlmProbe 测试连接)+ ImageBackend 抽象(单一插件路径 PluginImageBackend:内置对话式网关/Nai2/NovelAI 官方 API 亦为自带插件,同步 JS step 状态机 + Dart 受限 HTTP/sleep,支持 operation/params/url 结果/网络失败回传;运行链路只消费活跃配置)
+├── backend/     # LlmBackend 抽象(OpenAI/Anthropic + SSE + 原生工具调用 tool_calls/tool_use,provider 级「官方 OpenAI 参数风格」开关)+ 上游契约层(UpstreamErrorKind 七类错误分类 + LlmProbe 测试连接 + LlmModelCatalog 获取模型列表)+ ImageBackend 抽象(单一插件路径 PluginImageBackend:内置对话式网关/Nai2/NovelAI 官方 API 亦为自带插件,同步 JS step 状态机 + Dart 受限 HTTP/sleep,支持 operation/params/url 结果/网络失败回传;运行链路只消费活跃配置)
 ├── context/     # ContextAssembler:纯文本 ContextSnapshot 组装;稳定段 <tag> 包裹,可变内容经 attachments 注入;attachment_budget 单轮注入限额
 ├── engine/      # ChatEngine(单写对话)+ BackgroundEngine/Orchestrator(变量严格校验/增量分批/版本条件写回/三档权限/显式删除/回收站/严格模式待确认;生图独立近期场景;失败不推进进度)+ agent 内核(agent/,通用多步工具循环:软提醒/非法连击护栏/仅瞬态限流步级重试/取消竞速,转录内存态不落库)+ 维护/审计 profile(background_agent.dart,工具暂存变量/生图描述,finish 后原子提交;数据段经 background_prompt.dart 与单发提示词同构;审计 profile 去生图工具、宽历史窗取证、合并/修剪/修正变量板)+ 制卡 profile(card_studio/,工具暂存角色卡/世界书/头像提示词,readDraft 支持世界书条目分页与单字段原文分页,finish 后快照为 diff 提案;暂存仅内存)+ Hook(QuickJS 沙箱)+ CompactService(合并式单一摘要,token 占用率驱动)
 ├── import/      # 角色卡(V1/V2/V3 + PNG 内嵌)与世界书导入(ST World Info 兼容);会话 v5 ZIP STORE 流式读取 + v1–v4 JSON 两遍扫描适配
@@ -49,13 +49,17 @@ lib/
 - **legacy** 维持单发。
 - **hybrid** 每轮维护仍单发,每 5 个成功变量轮后经独立 `runAudit` 入口发起一次审计(全量板 + 最近 30 条宽窗取证,合并近义键/修剪陈旧/修正矛盾,不推游标、不生图、无 `/rerun`;让位规则:审计期间新对话即取消审计先跑 delta,计数器不重置稍后重试;成功/失败/冲突/良性跳过重置计数器、取消不重置;计数器 per-session 内存态,切会话/重启清零,rerun 与历史改写不计数;逐步入账无轮级行,成功用量累加进后台桶,状态面板/灵动岛独立审计文案)。
 
-**变量批次**:每批最多 12 条、每任务最多两轮,严格校验与版本条件写回成功后才确认进度;人工写入冲突/失败不推进,会话切换与历史改写使旧任务失效。后台只能经 `removeVariables` 显式请求删除,仓库按 `agent_access` 三档权限在事务内过滤并限制单轮 5 个;删除移入 `variable_trash` 可恢复,严格模式下只写 `variable_deletion_proposals` 等用户确认。变量仍不进主写,进度仅在当前会话周期保留;但 Agentic 增强(v74,默认关)例外:变量注入经 `setVariableInjection` 选键、提交后按最终板生成 `notice:varinj` 附件行,随下一条用户输入注入主写(一次落库、保留到压缩),依赖变量维护开启;下一步建议经 `setNextSuggestions` 产出 1–3 条用户口吻发言,经 ChatState 驱动聊天页底单,点击即发送、关闭/忽略即丢弃(纯内存)。二者在 `/rerun` 的 Agentic 轮同样生效,审计 profile 不注册。生图在末批读取最新六条活跃对话。
+**变量批次**:每批最多 12 条、每任务最多两轮,严格校验与版本条件写回成功后才确认进度;人工写入冲突/失败不推进,会话切换与历史改写使旧任务失效。后台只能经 `removeVariables` 显式请求删除,仓库按 `agent_access` 三档权限在事务内过滤并限制单轮 5 个;删除移入 `variable_trash` 可恢复,严格模式下只写 `variable_deletion_proposals` 等用户确认。变量仍不进主写,进度仅在当前会话周期保留;但 Agentic 增强(v74,默认关)例外:变量注入经 `setVariableInjection` 选键、提交后按最终板生成 `notice:varinj` 附件行,随下一条用户输入注入主写(一次落库、保留到压缩),依赖变量维护开启;下一步建议经 `setNextSuggestions` 产出 1–3 条用户口吻发言,经 ChatState 驱动聊天页底单,点击即发送;可「最小化」只收起底单、批次以短条浮在气泡之上(消息区 overlay,不占布局高度;横向按 `kComposerEdgeInset`/`chatColumnMaxWidth` 与输入卡同缘),下滑/点遮罩同样按最小化处理(防误关),只有显式「忽略」才彻底丢弃(纯内存);删除/撤销/编辑消息等历史改写只失效后台游标与在飞轮,不清建议批;本页被状态面板等路由盖住时保留本批,回到本页后补弹。二者在 `/rerun` 的 Agentic 轮同样生效,审计 profile 不注册。生图在末批读取最新六条活跃对话。
 
 **AI 制卡**:独立工作台:CardStudioController 读基线 → CardProfile 多步工具循环(内存暂存)→ finish 后算 diff 供逐项接受/拒绝/内联编辑(编辑后按决策值重算展示)→ 自动生图 → 单事务应用;每逻辑步用量记入 `usage_records`(`kind=card`,`session_id` 留空,失败/取消步只计次),应用成功后可在同一工作台继续打磨;冲突检测覆盖全部卡面字段、头像/背景与世界书条目;审阅页可按当前决策预览最终卡。草稿按目标防抖写入应用私有 JSON,重进同一角色自动恢复(应用/丢弃后清理),不落库、不改 schema;JSON 记录草稿持有的图片哈希清单,成功落盘后事务差集对账,恢复直接接管不重复 acquire,应用、丢弃与删除角色时释放引用,因此草稿图片不依赖 24 小时宽限期。应用后「继续打磨」的空闲会话也以无提案快照保存(仅恢复对话与多轮上下文,基线取当前库),经「丢弃当前草稿」可清空。
+
+**`/btw [内容]` 临时对话**:从主写**当前完整上下文**起笔的支线对话,面板非模态(渲染在输入区上方、与输入卡同宽同缘,主输入区照常可用;生成中有跳动圆点/闪烁光标动画)。每轮请求 = 只读组装的主写快照(system + 全部活跃历史)+ 本支线内存转录;转录**绝不落 `messages` 表**、不参与主写组装、不进归档,**不跑 hook、不压缩、不触发后台维护**(不推游标、不产下一步建议/记忆提议)。与主写流式、后台维护、压缩**并行**:独立中断令牌(第三槽位),不碰 `_busy`/`ChatState.streaming`,全局 `interrupt()` 也不动它(面板自带停止键);命令入口绕过忙碌门控,输入区对 `/btw` 在忙碌期仍走发送而不是中断键。彻底关闭/清空/切会话(`load` → `_invalidateBtw`)即丢弃转录;用量只进逐请求统计(`kind=btw`),不写会话级 token 桶、不动主写锚点。
 
 **`/rerun [修改方向]`**:可重跑上一次成功维护:变量重放那一批对话、生图原地替换那一轮落库的图片(替换目标失效则追加),不动正常游标;命令后的文本作为修改方向,提示词以置于最末的 `<rerun_instruction>` 段标识重跑并附上一轮图片描述作为修订基线。
 
 **记忆与生图指导**:都由用户主动维护、不进逐轮维护:初始化只依据角色卡 + 常驻世界书(全新会话),全量重生成再把全部活跃对话连同既有文本作为草稿送入,产出整段替换落库(剧情新增角色/外貌或世界观变化后据此同步);生图指导保存即生效,记忆需显式应用到上下文。
+
+**变量主动维护**:状态面板变量区的「AI 整理变量」(`ChatController.maintainVariables` → `Orchestrator.maintainVariables` → `BackgroundEngine.runVariableMaintenance`)是用户触发的一次 legacy 单发轮,链路与记忆/生图指导的「重新生成」同构:读全量变量板 + 权限 + 最近 30 条宽历史窗取证,产出合并近义键/修剪陈旧事实/修正矛盾的整理结果,提交仍走 `compareAndApply`(权限、删除上限、严格模式提案由仓库事务终裁)。**不推 delta 游标、不生图、无 `/rerun` 窗口、不重算主写上下文、不动审计计数器**;空板/空对话良性跳过(零 LLM 调用)。
 
 **单张图片提示词改写**:独立的一次性后台 LLM 调用:以该行 `image_prompt` 为基线,转录裁剪到目标图片的 seq,结合生图指导/角色/记忆/世界书产出新 tag 串;用户确认(可手动编辑)后只重绘该行并更新描述,同时同步 `/rerun` 的替换目标,不推游标、不在后台轮内自动生图。
 
@@ -67,6 +71,7 @@ lib/
 - **图片资产启动对账与预览治理**:启动时按 `messages/characters/user_profile` 的真实业务引用 + 每份制卡草稿的 `heldAssetHashes` 重算 `ref_count`,外部扫描或对账失败则本轮跳过零引用回收;预览超过 256MiB 自动按最后修改时间淘汰,仅重建缓存不动原图。本地文件缺失且消息仍有 `image_url` 时,URL 回退渲染把下载/磁盘缓存字节按内容哈希回填资产;哈希不匹配说明远程内容已变化,只展示不改写业务行。URL-only 消息首次取到字节后并入资产库并回写 `image_hash`(保留 URL 回退),同图仍按哈希去重;设置页可按会话查看去重资产数/图片消息数/占用。v73 起可选择在入库前压缩新图片(长边 2048,GIF/透明图保留格式,默认关,已有原图不回溯,归档导入与按哈希修复绕过压缩);会话导入可选择「仅文本」跳过资产解包(消息的图片哈希/URL/生成描述与角色头像/背景全部清空,正文为空的图片消息整条略过)。
 - **按要求重写只注入当次请求**:仅最新一条有正文的助手回复可重写(其后允许跟后台生图落库的图片消息,重写时一并剪断,与「重新生成」剪尾语义一致;其后还有用户消息则拒绝);旧回复被剪断后,修改要求与旧稿以 messages 尾部 `<system-reminder>` 临时注入,不写 `messages` 表、不出现在聊天流、不进入后续轮次;硬挡预算把它按固定段预扣,压缩/机械折叠后重组装时原样补回。可重写判定由 `latestRewritableAssistantReply`(`lib/models/message.dart`)统一提供,控制器与两处 UI 门控共用。
 - **剪尾必须恢复摘要覆盖的原文**:`deleteFrom` 删除目标及其后行时会收集被删的 `system` 摘要,并把存活且指向这些摘要的折叠行恢复为未折叠;否则摘要消失后,`is_compacted=1` 的历史既不再进上下文也无法被重新摘要。
+- **`/btw` 临时对话不落库、不触发后台**:`ChatControllerBtw` 只读组装主写快照 + 内存转录发一次请求,转录绝不写 `messages` 表、不进主写组装、不跑 hook/压缩/后台维护;独立中断令牌与主写、后台并行,全局 `interrupt()` 不动它;切会话/彻底关闭即整体失效。
 - **主写会话归属**:`ChatController.load` 取消主写令牌并递增 `_sessionEpoch`;发送、生成、压缩、上下文重算与后台触发在每个 await 后校验 `(sessionId, epoch, token)`,数据库写入始终使用捕获的 sessionId。切会话后旧流的迟到结果只允许写它自己的库,不写新会话状态/记忆/后台槽。
 - **压缩预算包含附件**:保留条数按对话行规划,但把首个保留对话行的前导附件组计入预算,切割点下移到附件组之前;自动压缩总开关只关闭 LLM 摘要,发送前硬挡检测与机械折叠兜底恒开。
 - **配置回写串行化**:`AppConfigFile.writeSnapshot` 经进程内写队列执行,写入代次与独立标脏版本共同决定谁可删除 `.dirty`;并发保存不再用旧快照覆盖新库。
@@ -78,7 +83,7 @@ lib/
 - **大卡规则**:`CharacterCard.toStorageJson()` 落库并剥离内嵌图片,列表查询按 UTF-8 字节阈值 SQL 级兜底;头像/背景只在 `avatar_hash/background_hash` 列保存资产哈希,不再形成图片大行。`characters.data_json` 与 `worldbook_entries.content/extra` 超 Android CursorWindow 时仍先查长度再 `substr` 分块读回。角色卡导入/导出均有阶段进度;PNG 卡文本预算分标准(8MiB)与放宽(32MiB)两档,超标准线须用户确认风险后才按放宽档重试;移动端角色卡菜单分「导出角色卡」「分享角色卡」,点击后选 JSON/PNG,导出走临时文件 + 系统另存为(原生按流复制),分享交给 `share_plus`。
 - **启动水合 fail-safe**:坏 JSON 回落默认,脏值不炸启动。
 - **文本配置文件**:`microscritt-config.json`(v2)与数据库同目录(桌面 `~/.microscritt`,移动端应用私有 Documents),启动时以文件为准应用用户名、LLM 与生图配置,UI 修改后回写;v1 文件仍可导入且只含 user/llm。`image` 节包含生图 provider、自定义画风与插件:自定义插件内嵌完整 manifest+JS,内置插件只保存 id/版本/启停且包体由仓库维护。导入在**单事务**中完成并预先校验插件引用、动态设置与多 active,失败整体回滚;内置插件 id 不允许用户包覆盖。所有配置写点先落 `.dirty` 标记,快照成功才删除,启动见标记即从库重建,避免回写失败后被旧文件覆盖。坏文件启动只打日志、保留文件与库。配置文件含**明文 API Key 与可执行插件代码**,文档与设置页均提示勿公开分享;导出归档同样可能含密钥与图片。
-- **会话归档流式 IO**:默认导出 v5 ZIP STORE `.msarc`,消息逐行写 `messages.ndjson`,原图按 hash 去重并流式写入 `assets/`;导入先校验结构、CRC、引用闭合与真实图片,再创建业务数据,消息每 8 条分块落库。保留 v1–v4 JSON 只读导入,旧格式仍走两遍扫描并在边界把 base64 资产化;截断/坏文件在任何业务写库前报错。`variableAccess` 记录变量权限,旧档/未知值/非字符串回落 `protected`。writer 支持按 `messageIds` 只导出会话内的选中消息(聊天多选);部分导出清空摘要折叠标记,避免导入后消息被上下文组装跳过。桌面端 `.part` 原子替换,移动端菜单分「导出」(临时文件 + `flutter_file_dialog` 系统另存为,原生按流复制)与「分享」(`share_plus`)。
+- **会话归档流式 IO**:默认导出 v5 ZIP STORE `.msarc`,消息逐行写 `messages.ndjson`,原图按 hash 去重并流式写入 `assets/`;导入先校验结构、CRC、引用闭合与真实图片,再创建业务数据,消息每 8 条分块落库。保留 v1–v4 JSON 只读导入,旧格式仍走两遍扫描并在边界把 base64 资产化;截断/坏文件在任何业务写库前报错。`variableAccess` 记录变量权限,旧档/未知值/非字符串回落 `protected`;`meta.json` 另带 `memory` 与 `imageGuide`(会话级生图指导,均为字符串或 null,旧档缺键即不恢复)。writer 支持按 `messageIds` 只导出会话内的选中消息(聊天多选);部分导出清空摘要折叠标记,避免导入后消息被上下文组装跳过。桌面端 `.part` 原子替换,移动端菜单分「导出」(临时文件 + `flutter_file_dialog` 系统另存为,原生按流复制)与「分享」(`share_plus`)。
 - **生图走单一插件路径**:内置的对话式网关 / Nai2API / NovelAI 官方 API 协议是仓库自带插件(`image_plugin_seeds.dart` 幂等种入 `image_plugins`);新增 HTTP(S) 服务只需导入单文件 JSON 插件,不改调用方或 Dart 源码。NovelAI 官方插件请求带 `Accept: application/json`,让默认回 ZIP 的 `/ai/generate-image` 直接返回 base64 JSON —— 沙箱里没有解压库,zip 路径无法执行。插件契约含 `operation`(generate/test/listModels)、标准 `params`、`settings` 与 `done` 图片(base64 或 url,url 交上层本地化);网络传输失败以 `response.error` 回传 JS 由其决定是否重试(宿主不自动重试,避免重复计费)。
 - **仓库自带插件的 JS 必须被真实执行**:字段消毒、防重复计费、轮询节奏等关键不变量在 JS 里,Dart 侧没有对应实现。JS 相关测试一律经 `test/support/plugin_js_engine.dart` 的 `probePluginJsEngine()`(QuickJS 优先、回落 Node)求值,禁止 `if (runtime == null) return;` 式空转假绿;引擎确实不可用时用 `markTestSkipped`。
 - **Hook** 经 `HookRuntime.evaluate(js)` 求值,`HookEngine.run` 用 JSON `__ctx` 往返;返回上下文剥离 `__` 前缀内部键。

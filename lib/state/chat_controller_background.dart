@@ -379,6 +379,198 @@ abstract class ChatControllerBackground extends ChatControllerSession {
     unawaited(backgroundTask!);
   }
 
+  /// 变量板主动维护(用户主动发起):对整块变量板做一次整理 —— 合并近义键、
+  /// 修剪已结束/被取代的事实、修正与对话矛盾的値,保守优先。语义与记忆/生图
+  /// 指导的「重新生成」同构,但变量没有整段替换语义:提交仍走
+  /// `compareAndApply`,权限/删除上限/严格模式提案由仓库事务终裁。
+  ///
+  /// 不受后台引擎开关与维护功能勾选门控(与记忆/生图指导主动轮一致),只要求
+  /// 已配置 LLM 且当前无在飞后台轮。**不推进 delta 游标、不生图、无 `/rerun`
+  /// 窗口、不触发主写上下文重算**。
+  Future<void> maintainVariables() async {
+    final sessionId = state.sessionId;
+    if (sessionId == null) return;
+    if (ref.read(backendConfigProvider) == null ||
+        ref.read(backendProvider) == null) {
+      return;
+    }
+    if (_busy || _backgroundInFlight) {
+      // 主写/后台轮正在运行:串行化跳过,但不静默 —— 给一条可见的跳过原因。
+      state = state.copyWith(
+        backgroundStatus: BackgroundStatus.skipped,
+        backgroundSummary: '主写或后台维护正在运行,变量维护已跳过',
+      );
+      return;
+    }
+    _backgroundInFlight = true;
+    // 本轮令牌:此刻无任何在飞后台轮(串行化已保证),换新实例并捕获;
+    // 闭包与结果判定都认这个实例。
+    _backgroundToken = InterruptToken();
+    final token = _backgroundToken;
+    state = state.copyWith(
+      backgroundStatus: BackgroundStatus.running,
+      backgroundSummary: '正在整理变量板…',
+    );
+    backgroundTask = _runVariableAction(sessionId: sessionId, token: token);
+    unawaited(backgroundTask!);
+  }
+
+  /// 变量主动维护的执行体:镜像 [_runMemoryAction] 的串行/令牌/记账/终态收敛,
+  /// 但 best-effort —— 成功即失效变量视图并给板级计数摘要,**不推游标、不碰
+  /// rerun 窗口与图片簿记、不生图、不重算主写上下文、不动审计计数器**。
+  Future<void> _runVariableAction({
+    required int sessionId,
+    required InterruptToken token,
+  }) async {
+    final epoch = _backgroundEpoch;
+    final wake = _backgroundWake;
+    try {
+      final runtime = await _resolveBackgroundRuntime();
+      if (token.cancelled || !_ownsBackground(sessionId, epoch, token)) {
+        return;
+      }
+      if (runtime == null) {
+        // 早退也要落终态:否则状态面板/灵动岛会永久显示「维护中」,
+        // 且此时已无在飞轮可供 interrupt() 收敛。
+        state = state.copyWith(
+          backgroundStatus: BackgroundStatus.skipped,
+          backgroundSummary: '未配置 LLM 服务,变量维护未执行',
+        );
+        return;
+      }
+      final stripNames = await enabledSkillNames();
+      if (token.cancelled || !_ownsBackground(sessionId, epoch, token)) {
+        return;
+      }
+      final turn =
+          await Orchestrator(
+            BackgroundEngine(runtime.backend),
+            ref.read(variableRepositoryProvider),
+            ref.read(memoryRepositoryProvider),
+            ref.read(messageRepositoryProvider),
+            ref.read(imageGuideRepositoryProvider),
+          ).maintainVariables(
+            sessionId: sessionId,
+            model: runtime.model,
+            temperature: runtime.temperature,
+            maxTokens: runtime.maxTokens,
+            reasoningLevel: runtime.reasoningLevel,
+            confirmVariableDeletions: ref
+                .read(appSettingsProvider)
+                .backgroundDeletionConfirm,
+            shouldCancel: () => token.cancelled,
+            cancelSignal: token.whenCancelled,
+            stripSkillNames: stripNames,
+          );
+      if (!_ownsBackground(sessionId, epoch, token)) return;
+
+      final result = turn.result;
+      // 主动轮同样计入逐请求统计:成功轮带真实用量;失败/中断轮只计请求次数。
+      if (result != null) {
+        unawaited(
+          _recordUsage(
+            sessionId: sessionId,
+            kind: UsageKind.background,
+            config: runtime.config,
+            usage: result.usage,
+            reported: result.usage.hasAny,
+          ),
+        );
+      } else if (!turn.skipped && !token.cancelled) {
+        unawaited(
+          _recordUsage(
+            sessionId: sessionId,
+            kind: UsageKind.background,
+            config: runtime.config,
+            usage: const TokenUsage(),
+            reported: false,
+          ),
+        );
+      }
+      // 分支顺序:success → cancelled → conflict → 普通 skipped → failed。
+      // cancelled 必须先于 failed:失败轮不得把「用户中断」误报成出错。
+      if (result != null) {
+        _invalidateVariableViews(sessionId, result);
+        state = state.copyWith(
+          backgroundInputTokens:
+              state.backgroundInputTokens + result.usage.inputTokens,
+          backgroundOutputTokens:
+              state.backgroundOutputTokens + result.usage.outputTokens,
+          backgroundCachedInputTokens:
+              state.backgroundCachedInputTokens +
+              result.usage.cachedInputTokens,
+          backgroundStatus: BackgroundStatus.succeeded,
+          backgroundSummary: _variableMaintenanceSummary(result),
+        );
+      } else if (token.cancelled) {
+        state = state.copyWith(
+          backgroundStatus: BackgroundStatus.interrupted,
+          backgroundSummary: '变量维护已中断',
+        );
+      } else if (turn.skipped && turn.variableConflict) {
+        state = state.copyWith(
+          backgroundStatus: BackgroundStatus.skipped,
+          backgroundSummary: '变量维护跳过(变量板已被修改)',
+        );
+      } else if (turn.skipped) {
+        state = state.copyWith(
+          backgroundStatus: BackgroundStatus.skipped,
+          backgroundSummary: turn.skippedReason.isEmpty
+              ? '变量维护未产出内容'
+              : turn.skippedReason,
+        );
+      } else {
+        // 失败/取消前可能已消耗 token:按实际用量入账,不记零。
+        if (turn.usage.hasAny) {
+          unawaited(
+            _recordUsage(
+              sessionId: sessionId,
+              kind: UsageKind.background,
+              config: runtime.config,
+              usage: turn.usage,
+              reported: true,
+            ),
+          );
+        }
+        final base = switch (turn.failureReason) {
+          BackgroundFailureReason.backendError => '变量维护调用出错,请重试',
+          BackgroundFailureReason.parseFailure => '变量维护返回解析失败,请重试',
+          BackgroundFailureReason.cancelled => '变量维护已中断',
+          null => '变量维护未产出可用结果',
+        };
+        state = state.copyWith(
+          backgroundStatus: BackgroundStatus.failed,
+          backgroundSummary: _withFailureDetail(base, turn.failureDetail),
+        );
+      }
+    } catch (_) {
+      if (!_ownsBackground(sessionId, epoch, token)) return;
+      state = state.copyWith(
+        backgroundStatus: token.cancelled
+            ? BackgroundStatus.interrupted
+            : BackgroundStatus.failed,
+        backgroundSummary: token.cancelled ? '变量维护已中断' : '变量维护异常,已安全跳过',
+      );
+    } finally {
+      if (_ownsBackground(sessionId, epoch, token)) {
+        if (token.cancelled &&
+            state.backgroundStatus == BackgroundStatus.running) {
+          state = state.copyWith(
+            backgroundStatus: BackgroundStatus.interrupted,
+            backgroundSummary: '变量维护已中断',
+          );
+        }
+        _backgroundInFlight = false;
+        await _persistTokenUsage();
+        if (!token.cancelled &&
+            wake != _backgroundWake &&
+            _ownsBackground(sessionId, epoch, token)) {
+          _startPendingMaintenance();
+        }
+      }
+    }
+  }
+
   /// 记忆/生图指导主动轮的公共执行体(独立 future,与自动后台维护同构地解耦)。
   /// [action] 在解析出运行时后执行;[isImageGuide] 区分落库后的失效对象
   /// (记忆失效 memoriesProvider + 重算上下文;指导失效 imageGuideProvider)。
@@ -1827,5 +2019,22 @@ abstract class ChatControllerBackground extends ChatControllerSession {
       parts.add('建议删除 ${r.variableRemovalProposals.length} 键待确认');
     }
     return parts.isEmpty ? '审计完成(无明显变化)' : '审计完成:${parts.join(',')}';
+  }
+
+  /// 变量主动维护完成摘要:板级计数(与审计同风格,区别于自动维护的逐键 k=v),
+  /// 独立文案。维护不生图,故无「图片生成中」段;严格模式删除以「建议删除
+  /// K 键待确认」呈现。摘要解析器认不出该前缀时回退整段纯文本展示。
+  String _variableMaintenanceSummary(BackgroundResult r) {
+    final parts = <String>[];
+    if (r.variableUpdates.isNotEmpty) {
+      parts.add('更新 ${r.variableUpdates.length} 键');
+    }
+    if (r.variableRemovals.isNotEmpty) {
+      parts.add('删除 ${r.variableRemovals.length} 键');
+    }
+    if (r.variableRemovalProposals.isNotEmpty) {
+      parts.add('建议删除 ${r.variableRemovalProposals.length} 键待确认');
+    }
+    return parts.isEmpty ? '变量整理完成(无明显变化)' : '变量整理完成:${parts.join(',')}';
   }
 }

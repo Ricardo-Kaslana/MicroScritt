@@ -49,6 +49,9 @@ abstract class ChatControllerSession extends ChatControllerContext {
     _mainToken.cancel();
     _mainToken = InterruptToken();
     _invalidateBackground();
+    // 临时对话的转录属会话级内存态:切会话即整体失效(取消在飞流并丢弃),
+    // 绝不把上一会话的支线对话带进新会话。
+    _invalidateBtw();
     _sessionEpoch++;
     final epoch = _backgroundEpoch;
     // 原子切换:会话级元数据(sessionId/上下文/token/草稿/流式/后台状态)立即
